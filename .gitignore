@@ -1,0 +1,23 @@
+# Large native binaries - do not commit
+*.so
+app/src/main/jniLibs/
+
+# Android / Gradle
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+bin/
+gen/
+out/
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
