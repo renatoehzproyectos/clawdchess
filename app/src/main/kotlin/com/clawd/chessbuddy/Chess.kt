@@ -121,4 +121,17 @@ object Chess {
         }
         return wp <= 8 && bp <= 8 && w <= 16 && b <= 16
     }
+
+    /** Parte de piezas de un FEN -> matriz [rango 0..7 (1..8)][columna a..h]. */
+    fun fromFen(placement: String): Array<CharArray> {
+        val out = Array(8) { CharArray(8) { '.' } }
+        placement.split("/").forEachIndexed { i, row ->
+            if (i > 7) return@forEachIndexed
+            var f = 0
+            for (ch in row) {
+                if (ch.isDigit()) f += ch.digitToInt() else { if (f < 8) out[7 - i][f] = ch; f++ }
+            }
+        }
+        return out
+    }
 }

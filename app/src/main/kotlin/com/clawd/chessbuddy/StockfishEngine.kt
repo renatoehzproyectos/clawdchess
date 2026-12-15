@@ -99,6 +99,30 @@ class StockfishEngine(private val ctx: Context) {
         }
     }
 
+    /** Posición tras [moves] desde el inicio: (FEN, jugadas legales). Stockfish es quien aplica las reglas. */
+    suspend fun state(moves: List<String>): Pair<String, Set<String>> = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (proc?.isAlive != true) start()
+            send("position startpos" + if (moves.isEmpty()) "" else " moves " + moves.joinToString(" "))
+            send("go perft 1")
+            val legal = HashSet<String>()
+            val re = Regex("^([a-h][1-8][a-h][1-8][qrbn]?): \\d+")
+            while (true) {
+                val l = readLine()
+                re.find(l)?.let { legal += it.groupValues[1] }
+                if (l.startsWith("Nodes searched")) break
+            }
+            send("d")
+            var fen = ""
+            while (true) {
+                val l = readLine()
+                if (l.startsWith("Fen:")) fen = l.removePrefix("Fen:").trim()
+                if (l.startsWith("Checkers:")) break
+            }
+            fen to legal
+        }
+    }
+
     fun close() {
         try { out?.let { send("quit") } } catch (_: Exception) {}
         proc?.destroy(); proc = null

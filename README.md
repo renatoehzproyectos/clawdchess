@@ -1,26 +1,17 @@
-# Clawd Chess 🦀♟️
+# Clawd Chess 🦀♟️ (Shizuku · sin Gemini · sin internet)
 
-Mascota flotante para Android (probado en diseño para Motorola Edge 50 Ultra, Android 14) que:
-1. Captura la pantalla (MediaProjection) al pulsar **Analizar pantalla**.
-2. **Gemini** lee el tablero (FEN, orientación y posición en pantalla).
-3. **Stockfish** (local, el binario que subiste) calcula la mejor jugada de blancas y de negras.
-4. **Gemini** la narra con voz de Clawd en una burbuja, y se dibujan flechas 🔵 blancas / 🔴 negras.
+Mascota flotante para Android que sigue tu partida de ajedrez en otra app (Duolingo Chess, etc.) y te dice la mejor jugada con **Stockfish** local.
+
+## Cómo funciona
+1. **Shizuku** (ya configurado): concede por shell la superposición y las notificaciones, y deja leer el táctil.
+2. **Calibración:** tocas las 4 esquinas del tablero (una vez; se guarda).
+3. **Toques reales:** Clawd lee `/dev/input/eventN` (pantalla táctil) con permisos de shell. Es pasivo: el juego recibe tus toques normal.
+4. **Tablero flotante:** empieza en la posición inicial y copia tus jugadas. El rival lo mueves tú en el tablero pequeño.
+5. **Stockfish** valida las reglas y calcula la mejor jugada de blancas y negras → texto + flechas 🔵/🔴.
 
 ## Compilar
-1. Abre la carpeta en **Android Studio** (Koala o más nuevo) y espera el Gradle Sync.
-2. Conecta el teléfono con depuración USB y pulsa Run ▶, o `./gradlew assembleDebug`
-   (APK en `app/build/outputs/apk/debug/`).
-3. En la app: pega tu API key → Guardar → paso 1 (superposición) → paso 2 (Iniciar) → elige «Toda la pantalla».
+Android Studio o GitHub Actions (`.github/workflows/build.yml`). Stockfish va partido en `stockfish_parts/`.
 
-## Notas
-- Stockfish está en `app/src/main/jniLibs/arm64-v8a/libstockfish.so` (es el binario renombrado; así Android permite ejecutarlo).
-- Modelo de Gemini editable en la app (por defecto `gemini-2.5-flash`). Si tu cuenta usa otro, cámbialo ahí.
-- Nunca pongas la API key en el código. Si la compartiste en algún chat, revócala y crea otra en Google AI Studio.
-- Se asume enroque/en passant "no disponibles" (FEN `- -`), así que Clawd no sugerirá enrocar.
-- Úsalo en partidas contra bots; en partidas contra personas es hacer trampa.
-
-## Sin PC (GitHub Actions)
-El binario de Stockfish va partido en `stockfish_parts/` (GitHub rechaza archivos de 100 MB por API).
-El workflow `.github/workflows/build.yml` lo reensambla, compila y sube el APK como artefacto
-(pestaña **Actions** → último run → **ClawdChess-apk**). En local, reensambla con:
-`cat stockfish_parts/sf.gz.part* | gunzip > app/src/main/jniLibs/arm64-v8a/libstockfish.so`
+## Límites
+- Solo ve toques físicos del táctil (no los que inyecte otra app, p. ej. un cursor/mousepad). Para eso, usa el tablero pequeño.
+- Pensado para pantalla en vertical. Coronación: siempre dama.

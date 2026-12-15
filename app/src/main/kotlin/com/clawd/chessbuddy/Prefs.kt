@@ -1,28 +1,24 @@
 package com.clawd.chessbuddy
 
 import android.content.Context
-import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import android.graphics.RectF
 
-/** Todo se guarda cifrado en el teléfono (API key, modelos descartados, latencias). */
+/** Guarda la calibración del tablero (4 puntos) y de qué lado estás jugando. */
 object Prefs {
-    @Volatile private var cached: SharedPreferences? = null
+    private fun sp(c: Context) = c.getSharedPreferences("clawd", Context.MODE_PRIVATE)
 
-    private fun sp(c: Context): SharedPreferences = cached ?: synchronized(this) {
-        cached ?: run {
-            val mk = MasterKey.Builder(c.applicationContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-            EncryptedSharedPreferences.create(
-                c.applicationContext, "secure_prefs", mk,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        }.also { cached = it }
+    fun board(c: Context): RectF? {
+        val s = sp(c)
+        if (!s.contains("l")) return null
+        return RectF(s.getFloat("l", 0f), s.getFloat("t", 0f), s.getFloat("r", 0f), s.getFloat("b", 0f))
     }
 
-    fun get(c: Context, k: String): String = sp(c).getString(k, "") ?: ""
-    fun put(c: Context, k: String, v: String) { sp(c).edit().putString(k, v).apply() }
+    fun whiteBottom(c: Context): Boolean = sp(c).getBoolean("wb", true)
 
-    fun apiKey(c: Context): String = get(c, "api_key")
-    fun saveKey(c: Context, key: String) = put(c, "api_key", key.trim())
+    fun saveBoard(c: Context, r: RectF, whiteBottom: Boolean) {
+        sp(c).edit().putFloat("l", r.left).putFloat("t", r.top).putFloat("r", r.right).putFloat("b", r.bottom)
+            .putBoolean("wb", whiteBottom).apply()
+    }
+
+    fun setWhiteBottom(c: Context, wb: Boolean) { sp(c).edit().putBoolean("wb", wb).apply() }
 }
