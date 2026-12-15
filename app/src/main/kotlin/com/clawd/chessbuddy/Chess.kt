@@ -108,4 +108,17 @@ object Chess {
         }
         return false
     }
+
+    /** Descarta lecturas imposibles (demasiadas piezas, peones en la primera/última fila). */
+    fun plausible(c: Array<CharArray>): Boolean {
+        var wp = 0; var bp = 0; var w = 0; var b = 0
+        for (r in 0..7) for (f in 0..7) {
+            val ch = c[r][f]
+            if (ch == '.') continue
+            if (ch.isUpperCase()) w++ else b++
+            if (ch == 'P') { wp++; if (r == 0 || r == 7) return false }
+            if (ch == 'p') { bp++; if (r == 0 || r == 7) return false }
+        }
+        return wp <= 8 && bp <= 8 && w <= 16 && b <= 16
+    }
 }

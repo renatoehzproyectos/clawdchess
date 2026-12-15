@@ -14,10 +14,7 @@ object Gemini {
             body.contains("API key not valid") || body.contains("API key expired")
     }
 
-    data class BoardRead(
-        val found: Boolean, val placement: String, val whiteBottom: Boolean,
-        val left: Float, val top: Float, val right: Float, val bottom: Float // 0..1000
-    )
+    data class BoardRead(val found: Boolean, val placement: String, val whiteBottom: Boolean)
 
     private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -111,14 +108,13 @@ object Gemini {
 
     fun readBoard(key: String, model: String, jpeg: ByteArray): BoardRead {
         val prompt = """
-You are a precise chess board reader. The image contains a chess game (a phone screenshot or a crop of the board).
-Find the 8x8 board and read EVERY piece carefully (do not confuse bishops/knights or queens/kings).
+You are a precise chess board reader. The image is a tight crop of an 8x8 chess board (it may be stylised).
+Read EVERY piece carefully (do not confuse bishops/knights or queens/kings).
 Piece colour: light-coloured pieces are WHITE and dark-coloured pieces are BLACK, regardless of the square colour.
 Return JSON with:
-- found: true if a chess board is visible.
-- placement: FEN-style piece placement describing the board EXACTLY AS DISPLAYED ON SCREEN: first the TOP row of the screen read left to right, then the next row down, ... 8 rows separated by '/'. Digits = consecutive empty squares. Uppercase = white pieces (PNBRQK), lowercase = black pieces (pnbrqk). Do NOT flip or reorder anything.
-- white_at_bottom: true if the white pieces' home side is at the bottom of the screen.
-- left, top, right, bottom: bounding box of the 8x8 grid of squares only (exclude frame, labels, captured pieces), integers 0-1000 relative to the image width (left/right) and height (top/bottom).
+- found: true if a chess board with pieces is visible.
+- placement: FEN-style piece placement describing the board EXACTLY AS DISPLAYED: first the TOP row of the image read left to right, then the next row down, ... 8 rows separated by '/'. Digits = consecutive empty squares. Uppercase = white pieces (PNBRQK), lowercase = black pieces (pnbrqk). Do NOT flip or reorder anything.
+- white_at_bottom: true if the white pieces' home side is at the bottom of the image.
 """.trimIndent()
         val body = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().put("parts", JSONArray()
@@ -128,17 +124,11 @@ Return JSON with:
                 .put(JSONObject().put("text", prompt)))))
             put("generationConfig", JSONObject()
                 .put("temperature", 0)
-                .put("maxOutputTokens", 512)
+                .put("maxOutputTokens", 400)
                 .put("responseMimeType", "application/json")
-                .put("responseSchema", obj(
-                    "found" to "BOOLEAN", "placement" to "STRING", "white_at_bottom" to "BOOLEAN",
-                    "left" to "INTEGER", "top" to "INTEGER", "right" to "INTEGER", "bottom" to "INTEGER")))
+                .put("responseSchema", obj("found" to "BOOLEAN", "placement" to "STRING", "white_at_bottom" to "BOOLEAN")))
         }
         val j = JSONObject(generate(key, model, body))
-        return BoardRead(
-            j.optBoolean("found", false), j.optString("placement", ""), j.optBoolean("white_at_bottom", true),
-            j.optDouble("left", 0.0).toFloat(), j.optDouble("top", 0.0).toFloat(),
-            j.optDouble("right", 1000.0).toFloat(), j.optDouble("bottom", 1000.0).toFloat()
-        )
+        return BoardRead(j.optBoolean("found", false), j.optString("placement", ""), j.optBoolean("white_at_bottom", true))
     }
 }

@@ -19,26 +19,29 @@ object Analyzer {
     private class BoardInfo(val canon: Array<CharArray>, val whiteBottom: Boolean, val box: RectF, val model: String, val geminiMs: Long)
     private class Pick(val side: Char, val an: StockfishEngine.Analysis, val piece: Char)
 
-    // Recordamos dónde está el tablero para recortar la captura en los siguientes análisis (más rápido y preciso)
+    // Recordamos dónde está el tablero para buscarlo más rápido la próxima vez
     @Volatile private var lastBoard: RectF? = null
-    @Volatile private var lastScreen = 0 to 0
 
     suspend fun run(ctx: Context, bmp: Bitmap, key: String, engine: StockfishEngine): Result = withContext(Dispatchers.IO) {
         val t0 = SystemClock.elapsedRealtime()
-        val W = bmp.width; val H = bmp.height
-        if (lastScreen != (W to H)) lastBoard = null
 
-        var info: BoardInfo? = null
+        // 1) El tablero se localiza por píxeles (exacto), no con Gemini
+        val box = BoardFinder.find(bmp, lastBoard)
+            ?: return@withContext Result("No encuentro el tablero 🧐 Asegúrate de que se vea completo en pantalla.", "", emptyList())
+        lastBoard = box
+
+        // 2) Gemini solo lee las piezas del recorte (2 intentos si la lectura es imposible)
+        var found: BoardInfo? = null
         var err = ""
-        lastBoard?.let { prev ->
-            val (i, e) = readBoard(ctx, bmp, key, grow(prev, W, H)); info = i; err = e
+        for (attempt in 1..2) {
+            val (i, e) = readBoard(ctx, bmp, key, box)
+            err = e
+            if (i != null && Chess.plausible(i.canon)) { found = i; break }
+            if (i != null) err = "La lectura de las piezas fue dudosa 😿 Inténtalo otra vez."
         }
-        if (info == null) { val (i, e) = readBoard(ctx, bmp, key, null); info = i; err = e }
-        val board = info ?: return@withContext Result(err, "", emptyList())
-        lastBoard = board.box; lastScreen = W to H
-
+        val board = found ?: return@withContext Result(err, "", emptyList())
+        val sq = box.width() / 8f
         val canon = board.canon
-        val sq = board.box.width() / 8f
         val base = Chess.placement(canon)
 
         // Stockfish: mejor jugada para blancas y para negras (sin adivinar a quién le toca)
@@ -82,28 +85,23 @@ object Analyzer {
         Result(line('w') + "\n" + line('b'), footer, arrows)
     }
 
-    private fun grow(r: RectF, W: Int, H: Int): RectF {
-        val pad = r.width() * 0.04f
-        return RectF((r.left - pad).coerceAtLeast(0f), (r.top - pad).coerceAtLeast(0f),
-            (r.right + pad).coerceAtMost(W.toFloat()), (r.bottom + pad).coerceAtMost(H.toFloat()))
-    }
-
-    /** Lee el tablero con Gemini (toda la pantalla o solo la zona recortada). Devuelve (info, mensaje de error). */
-    private fun readBoard(ctx: Context, bmp: Bitmap, key: String, region: RectF?): Pair<BoardInfo?, String> {
+    /** Gemini lee las piezas del recorte exacto del tablero. Devuelve (info, mensaje de error). */
+    private fun readBoard(ctx: Context, bmp: Bitmap, key: String, box: RectF): Pair<BoardInfo?, String> {
         val W = bmp.width; val H = bmp.height
-        val x = (region?.left?.toInt() ?: 0).coerceIn(0, W - 1)
-        val y = (region?.top?.toInt() ?: 0).coerceIn(0, H - 1)
-        val w = (region?.right?.toInt() ?: W).coerceIn(x + 1, W) - x
-        val h = (region?.bottom?.toInt() ?: H).coerceIn(y + 1, H) - y
-        val part = if (region == null) bmp else Bitmap.createBitmap(bmp, x, y, w, h)
-        val targetW = if (region == null) 720 else 640
+        val m = box.width() * 0.02f
+        val x = (box.left - m).toInt().coerceIn(0, W - 1)
+        val y = (box.top - m).toInt().coerceIn(0, H - 1)
+        val x2 = (box.right + m).toInt().coerceIn(x + 1, W)
+        val y2 = (box.bottom + m).toInt().coerceIn(y + 1, H)
+        val part = Bitmap.createBitmap(bmp, x, y, x2 - x, y2 - y)
+        val targetW = 560
         val small = if (part.width > targetW)
             Bitmap.createScaledBitmap(part, targetW, (part.height * targetW.toFloat() / part.width).toInt(), true) else part
         val jpeg = ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
 
         val t = SystemClock.elapsedRealtime()
         val (model, read) = try {
-            ModelManager.run(ctx, key) { m -> Gemini.readBoard(key, m, jpeg) }
+            ModelManager.run(ctx, key) { mm -> Gemini.readBoard(key, mm, jpeg) }
         } catch (e: Gemini.HttpError) {
             return null to (if (e.isKeyProblem) "Tu API key de Gemini no es válida 🔑 Revísala en la app." else "Gemini respondió ${e.code} 😿")
         } catch (e: Exception) {
@@ -111,20 +109,12 @@ object Analyzer {
         }
         val ms = SystemClock.elapsedRealtime() - t
 
-        if (!read.found) return null to "No veo un tablero de ajedrez en la pantalla 🧐"
+        if (!read.found) return null to "No veo piezas en el tablero 🧐"
         val grid = Chess.expand(read.placement) ?: return null to "No pude leer bien las piezas 😿 Inténtalo otra vez."
-
-        var l = x + read.left / 1000f * w; var r = x + read.right / 1000f * w
-        var tt = y + read.top / 1000f * h; var b = y + read.bottom / 1000f * h
-        if (r - l < W * 0.3f || b - tt < W * 0.3f) return null to "No pude ubicar el tablero 😿"
-        val size = ((r - l) + (b - tt)) / 2f           // el tablero es cuadrado
-        val cx = (l + r) / 2f; val cy = (tt + b) / 2f
-        l = cx - size / 2; r = cx + size / 2; tt = cy - size / 2; b = cy + size / 2
-
         // La orientación se deduce de las piezas (peones blancos vs. negros); Gemini solo desempata
         val whiteBottom = Chess.detectWhiteBottom(grid) ?: read.whiteBottom
         val canon = Chess.canonical(grid, whiteBottom)
         if (!Chess.kingsOk(canon)) return null to "No encuentro los dos reyes, la lectura falló 😿 Inténtalo otra vez."
-        return BoardInfo(canon, whiteBottom, RectF(l, tt, r, b), model, ms) to ""
+        return BoardInfo(canon, whiteBottom, box, model, ms) to ""
     }
 }
