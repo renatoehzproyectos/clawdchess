@@ -66,4 +66,46 @@ object Chess {
         'P' -> "peón"; 'N' -> "caballo"; 'B' -> "alfil"
         'R' -> "torre"; 'Q' -> "dama"; 'K' -> "rey"; else -> "pieza"
     }
+
+    fun squareName(file: Int, rank: Int) = "${'a' + file}${rank + 1}"
+
+    /**
+     * Orientación SIN adivinar: los peones blancos suelen estar en filas más cercanas a su lado que los negros.
+     * g = matriz tal como se ve en pantalla. Devuelve true si las blancas están abajo, null si no es concluyente.
+     */
+    fun detectWhiteBottom(g: Array<CharArray>): Boolean? {
+        val w = mutableListOf<Int>(); val b = mutableListOf<Int>()
+        for (r in 0..7) for (c in 0..7) { if (g[r][c] == 'P') w += r else if (g[r][c] == 'p') b += r }
+        if (w.isEmpty() || b.isEmpty()) return null
+        val diff = w.average() - b.average()
+        return if (kotlin.math.abs(diff) < 0.5) null else diff > 0
+    }
+
+    /** ¿Está atacado el rey de ese color? (para descartar posiciones ilegales al cambiar de turno) */
+    fun kingAttacked(c: Array<CharArray>, white: Boolean): Boolean {
+        val k = if (white) 'K' else 'k'
+        var kr = -1; var kf = -1
+        for (r in 0..7) for (f in 0..7) if (c[r][f] == k) { kr = r; kf = f }
+        if (kr < 0) return false
+        fun at(r: Int, f: Int) = if (r in 0..7 && f in 0..7) c[r][f] else '#'
+        fun enemy(ch: Char, t: Char) = ch == (if (white) t.lowercaseChar() else t.uppercaseChar())
+        val pr = if (white) kr + 1 else kr - 1
+        for (df in listOf(-1, 1)) if (enemy(at(pr, kf + df), 'P')) return true
+        for ((dr, df) in listOf(1 to 2, 2 to 1, -1 to 2, -2 to 1, 1 to -2, 2 to -1, -1 to -2, -2 to -1))
+            if (enemy(at(kr + dr, kf + df), 'N')) return true
+        for (dr in -1..1) for (df in -1..1) if ((dr != 0 || df != 0) && enemy(at(kr + dr, kf + df), 'K')) return true
+        for ((dr, df) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1, 1 to 1, 1 to -1, -1 to 1, -1 to -1)) {
+            var r = kr + dr; var f = kf + df
+            while (r in 0..7 && f in 0..7) {
+                val ch = c[r][f]
+                if (ch != '.') {
+                    val diag = dr != 0 && df != 0
+                    if (enemy(ch, 'Q') || (diag && enemy(ch, 'B')) || (!diag && enemy(ch, 'R'))) return true
+                    break
+                }
+                r += dr; f += df
+            }
+        }
+        return false
+    }
 }

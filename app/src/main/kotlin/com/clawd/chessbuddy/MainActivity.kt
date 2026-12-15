@@ -27,7 +27,6 @@ import java.io.File
 class MainActivity : ComponentActivity() {
 
     private lateinit var keyField: EditText
-    private lateinit var modelField: EditText
     private lateinit var status: TextView
 
     private val captureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -67,15 +66,14 @@ class MainActivity : ComponentActivity() {
             setText(Prefs.apiKey(this@MainActivity)); hint = "AQ.…"
         }
         col.addView(keyField)
-        col.addView(TextView(this).apply { text = "Modelo de Gemini"; setPadding(0, dp(10), 0, 0) })
-        modelField = EditText(this).apply { setText(Prefs.model(this@MainActivity)); inputType = InputType.TYPE_CLASS_TEXT }
-        col.addView(modelField)
-
         col.addView(button("Guardar ajustes") { save(); Toast.makeText(this, "Guardado ✅", Toast.LENGTH_SHORT).show() })
         col.addView(button("1. Permitir mostrar sobre otras apps") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         })
         col.addView(button("2. Iniciar Clawd") { start() })
+        col.addView(button("Probar Stockfish") { testEngine() })
+        col.addView(button("Probar modelos de Gemini") { testModels() })
+        col.addView(button("Restablecer modelos") { ModelManager.reset(this); onResume() })
         col.addView(button("Detener Clawd") {
             startService(Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_STOP))
         })
@@ -92,10 +90,35 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         val sf = File(applicationInfo.nativeLibraryDir, "libstockfish.so").exists()
         val ov = Settings.canDrawOverlays(this)
-        status.text = "Stockfish: ${if (sf) "✅" else "❌ falta libstockfish.so"}   ·   Superposición: ${if (ov) "✅" else "❌ pendiente"}"
+        status.text = "Stockfish: ${if (sf) "✅" else "❌ falta libstockfish.so"}   ·   Superposición: ${if (ov) "✅" else "❌ pendiente"}\n" + try { ModelManager.summary(this) } catch (e: Exception) { "" }
     }
 
-    private fun save() = Prefs.save(this, keyField.text.toString(), modelField.text.toString())
+    private fun testModels() {
+        save()
+        val key = Prefs.apiKey(this)
+        if (key.isBlank()) { Toast.makeText(this, "Pega tu API key primero", Toast.LENGTH_LONG).show(); return }
+        status.text = "Probando modelos de Gemini… (unos segundos)"
+        Thread {
+            val lines = try { ModelManager.benchmark(this, key, 10) } catch (e: Exception) { listOf("❌ ${e.message}") }
+            runOnUiThread { status.text = lines.joinToString("\n") + "\n" + ModelManager.summary(this) }
+        }.start()
+    }
+
+    private fun testEngine() {
+        status.text = "Probando Stockfish…"
+        Thread {
+            val eng = StockfishEngine(this)
+            val msg = try {
+                val r = kotlinx.coroutines.runBlocking {
+                    eng.analyze("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1", 300)
+                }
+                "Stockfish OK ✅ ${eng.engineName} · mejor jugada inicial: ${r?.best} · prof. ${r?.depth} · ${r?.nodes} nodos"
+            } catch (e: Exception) { "Stockfish ❌ ${e.message}" } finally { eng.close() }
+            runOnUiThread { status.text = msg }
+        }.start()
+    }
+
+    private fun save() = Prefs.saveKey(this, keyField.text.toString())
 
     private fun start() {
         save()

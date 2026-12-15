@@ -5,20 +5,24 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
-/** La API key se guarda cifrada en el teléfono, nunca en el código. */
+/** Todo se guarda cifrado en el teléfono (API key, modelos descartados, latencias). */
 object Prefs {
-    private fun sp(c: Context): SharedPreferences {
-        val mk = MasterKey.Builder(c).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-        return EncryptedSharedPreferences.create(
-            c, "secure_prefs", mk,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+    @Volatile private var cached: SharedPreferences? = null
+
+    private fun sp(c: Context): SharedPreferences = cached ?: synchronized(this) {
+        cached ?: run {
+            val mk = MasterKey.Builder(c.applicationContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+            EncryptedSharedPreferences.create(
+                c.applicationContext, "secure_prefs", mk,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }.also { cached = it }
     }
 
-    fun apiKey(c: Context): String = sp(c).getString("api_key", "") ?: ""
-    fun model(c: Context): String = sp(c).getString("model", "gemini-2.5-flash") ?: "gemini-2.5-flash"
-    fun save(c: Context, key: String, model: String) {
-        sp(c).edit().putString("api_key", key.trim()).putString("model", model.trim().ifEmpty { "gemini-2.5-flash" }).apply()
-    }
+    fun get(c: Context, k: String): String = sp(c).getString(k, "") ?: ""
+    fun put(c: Context, k: String, v: String) { sp(c).edit().putString(k, v).apply() }
+
+    fun apiKey(c: Context): String = get(c, "api_key")
+    fun saveKey(c: Context, key: String) = put(c, "api_key", key.trim())
 }

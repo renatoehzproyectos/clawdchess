@@ -66,6 +66,7 @@ class OverlayService : Service() {
     private var panel: LinearLayout? = null
     private lateinit var bubbleScroll: ScrollView
     private lateinit var bubble: TextView
+    private lateinit var footer: TextView
     private lateinit var btn: Button
     private var hasResult = false
     private var running = false
@@ -96,7 +97,13 @@ class OverlayService : Service() {
         buildOverlay(b.width(), b.height())
         running = true
         // Calienta el motor en segundo plano para que el primer análisis sea rápido
-        scope.launch(Dispatchers.Default) { try { engine.analyze("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 50) } catch (_: Exception) {} }
+        scope.launch(Dispatchers.IO) {
+            try { engine.analyze("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1", 50) } catch (_: Exception) {}
+            try {
+                val k = Prefs.apiKey(this@OverlayService)
+                if (k.isNotBlank() && ModelManager.needsBenchmark(this@OverlayService)) ModelManager.benchmark(this@OverlayService, k, 8)
+            } catch (_: Exception) {}
+        }
         return START_NOT_STICKY
     }
 
@@ -183,20 +190,23 @@ class OverlayService : Service() {
         }
         wm.addView(av, alp); arrowsView = av
 
-        // Panel: burbuja + mascota + botones
-        bubble = TextView(this).apply {
-            setTextColor(Color.parseColor("#2B1A14")); textSize = 15f
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+        // Panel compacto: burbuja pequeña + mascota + botones
+        bubble = TextView(this).apply { setTextColor(Color.parseColor("#2B1A14")); textSize = 14f }
+        footer = TextView(this).apply { setTextColor(Color.parseColor("#7A6A63")); textSize = 10f; visibility = View.GONE }
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            addView(bubble); addView(footer)
         }
-        bubbleScroll = MaxHeightScroll(this, dp(260)).apply {
+        bubbleScroll = MaxHeightScroll(this, dp(170)).apply {
             background = GradientDrawable().apply {
-                setColor(Color.WHITE); cornerRadius = dp(18).toFloat(); setStroke(dp(2), Color.parseColor("#D97757"))
+                setColor(Color.WHITE); cornerRadius = dp(16).toFloat(); setStroke(dp(2), Color.parseColor("#D97757"))
             }
-            addView(bubble); visibility = View.GONE
+            addView(inner); visibility = View.GONE
         }
 
         val mascot = ClawdView(this)
-        ObjectAnimator.ofFloat(mascot, "translationY", 0f, -dp(5).toFloat()).apply {
+        ObjectAnimator.ofFloat(mascot, "translationY", 0f, -dp(3).toFloat()).apply {
             duration = 700; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE; start()
         }
 
@@ -214,20 +224,20 @@ class OverlayService : Service() {
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(mascot, LinearLayout.LayoutParams(dp(84), dp(84)))
-            addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)).apply { leftMargin = dp(6) })
-            addView(close, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(6) })
+            addView(mascot, LinearLayout.LayoutParams(dp(60), dp(60)))
+            addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply { leftMargin = dp(6) })
+            addView(close, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(6) })
         }
         val p = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(bubbleScroll, LinearLayout.LayoutParams(dp(300), LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(bubbleScroll, LinearLayout.LayoutParams(dp(290), LinearLayout.LayoutParams.WRAP_CONTENT))
             addView(row)
         }
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.BOTTOM or Gravity.START; x = dp(8); y = dp(120) }
+        ).apply { gravity = Gravity.BOTTOM or Gravity.START; x = dp(8); y = dp(36) }
         wm.addView(p, lp); panel = p
 
         // Arrastrar con la mascota; un toque corto oculta/muestra burbuja y flechas
@@ -253,17 +263,19 @@ class OverlayService : Service() {
                 return true
             }
         })
-        say("¡Hola! Soy Clawd 🦀 Abre tu partida y toca «Analizar pantalla».")
+        say("¡Hola! Soy Clawd 🦀 Toca «Analizar pantalla».")
     }
 
-    private fun say(text: String) {
+    private fun say(text: String, foot: String = "") {
         bubble.text = text
+        footer.text = foot
+        footer.visibility = if (foot.isEmpty()) View.GONE else View.VISIBLE
         bubbleScroll.visibility = View.VISIBLE
     }
 
     private fun onAnalyze() {
         val key = Prefs.apiKey(this)
-        if (key.isBlank()) { say("Falta la API key de Gemini. Ábrela en la app Clawd Chess → Ajustes."); return }
+        if (key.isBlank()) { say("Falta la API key de Gemini. Pégala en la app Clawd Chess."); return }
         btn.isEnabled = false; btn.text = "Pensando…"
         scope.launch {
             try {
@@ -273,11 +285,11 @@ class OverlayService : Service() {
                 val bmp = capture()
                 panel?.visibility = View.VISIBLE
                 if (bmp == null) { say("No pude capturar la pantalla 😿"); return@launch }
-                say("Mirando el tablero… 👀")
-                val res = Analyzer.run(bmp, key, Prefs.model(this@OverlayService), engine)
+                say("Mirando… 👀")
+                val res = Analyzer.run(this@OverlayService, bmp, key, engine)
                 arrowsView?.set(res.arrows)
                 hasResult = true
-                say(res.text)
+                say(res.text, res.footer)
             } catch (e: Exception) {
                 say("Ups 😿 ${e.message?.take(200)}")
             } finally {
