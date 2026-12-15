@@ -12,6 +12,7 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -26,6 +27,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -44,17 +47,23 @@ class ClawdUi(private val svc: Context) {
     private val wm = svc.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val handler = Handler(Looper.getMainLooper())
-    private val engine = StockfishEngine(svc)
-    private val game = Game(engine)
+    private val engine = StockfishEngine(svc)          // posición de la partida + bando al que le toca
+    private val engineB = StockfishEngine(svc)         // el otro bando, en paralelo
+    private val game = Game(engine).also { it.beforeReload = { cancelSearch() } }
+    private val cache = object : LinkedHashMap<String, StockfishEngine.Analysis>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StockfishEngine.Analysis>?) = size > 200
+    }
 
     private var shown = false
     private var board: RectF? = Prefs.board(svc)
     private var whiteBottom = Prefs.whiteBottom(svc)
     private var mirror = true
+    private var freeMode = false
     private var screenW = 0
     private var screenH = 0
     private var arrows: List<Spec> = emptyList()
     private var job: Job? = null
+    private var analysisId = 0
     private var listener: ShellTouchListener? = null
 
     private var arrowsView: ArrowsView? = null
@@ -62,16 +71,19 @@ class ClawdUi(private val svc: Context) {
     private var miniLp: WindowManager.LayoutParams? = null
     private var miniBoard: MiniBoardView? = null
     private var panel: LinearLayout? = null
-    private var panelLp: WindowManager.LayoutParams? = null
     private var calib: FrameLayout? = null
+    private var profilesWin: FrameLayout? = null
     private lateinit var bubbleScroll: ScrollView
     private lateinit var bubble: TextView
     private lateinit var footer: TextView
     private lateinit var menuRow: LinearLayout
+    private lateinit var btnFF: Button
     private lateinit var chipSide: Button
     private lateinit var chipMirror: Button
+    private lateinit var chipTurn: Button
 
     private fun dp(v: Int) = (v * svc.resources.displayMetrics.density).toInt()
+    private val DARK = Color.parseColor("#2B1A14")
 
     private val FULL = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
         WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
@@ -97,6 +109,8 @@ class ClawdUi(private val svc: Context) {
         buildPanel()
         if (board == null) startCalibration() else startListening()
 
+        // calienta el segundo motor para que el primer análisis sea instantáneo
+        scope.launch(Dispatchers.IO) { try { engineB.analyze(Game.START_FEN, 30) } catch (_: Exception) {} }
         scope.launch {
             try { game.refresh() } catch (e: Exception) { say("Stockfish ❌ ${e.message?.take(200)}") }
             render()
@@ -106,14 +120,15 @@ class ClawdUi(private val svc: Context) {
 
     fun hide() {
         if (!shown) return
-        job?.cancel()
+        cancelSearch()
         stopListening()
+        closeProfiles()
         listOf(calib, panel, mini, arrowsView).forEach { v -> v?.let { try { wm.removeView(it) } catch (_: Exception) {} } }
         calib = null; panel = null; mini = null; arrowsView = null
         shown = false
     }
 
-    fun destroy() { hide(); scope.cancel(); engine.close() }
+    fun destroy() { hide(); scope.cancel(); engine.close(); engineB.close() }
 
     // ------------------------------------------------------------------ tablero flotante
     private fun buildMini() {
@@ -136,7 +151,7 @@ class ClawdUi(private val svc: Context) {
     }
 
     private fun buildPanel() {
-        bubble = TextView(svc).apply { setTextColor(Color.parseColor("#2B1A14")); textSize = 14f }
+        bubble = TextView(svc).apply { setTextColor(DARK); textSize = 14f }
         footer = TextView(svc).apply { setTextColor(Color.parseColor("#7A6A63")); textSize = 10f; visibility = View.GONE }
         val inner = LinearLayout(svc).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)); addView(bubble); addView(footer)
@@ -152,27 +167,41 @@ class ClawdUi(private val svc: Context) {
         }
 
         val btnAnalyze = pill("Analizar", "#D97757") { analyze() }
-        val btnUndo = pill("↶", "#8D6E63") { scope.launch { try { game.undo(); arrows = emptyList(); render(); analyze() } catch (e: Exception) { say("Ups 😿 ${e.message?.take(120)}") } } }
+        btnFF = pill("FF", "#8D6E63") { toggleFree() }
         val btnClose = pill("✕", "#99000000") { hide(); (svc as? android.app.Service)?.stopSelf() }
 
         val row = LinearLayout(svc).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             addView(mascot, LinearLayout.LayoutParams(dp(56), dp(56)))
             addView(btnAnalyze, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)).apply { leftMargin = dp(6) })
-            addView(btnUndo, LinearLayout.LayoutParams(dp(44), dp(38)).apply { leftMargin = dp(6) })
+            addView(btnFF, LinearLayout.LayoutParams(dp(48), dp(38)).apply { leftMargin = dp(6) })
             addView(btnClose, LinearLayout.LayoutParams(dp(44), dp(38)).apply { leftMargin = dp(6) })
         }
 
         chipSide = chip("") { whiteBottom = !whiteBottom; Prefs.setWhiteBottom(svc, whiteBottom); refreshChips(); render() }
         chipMirror = chip("") { mirror = !mirror; if (mirror) startListening() else stopListening(); refreshChips() }
-        menuRow = LinearLayout(svc).apply {
-            orientation = LinearLayout.HORIZONTAL; visibility = View.GONE
-            addView(chip("Nueva") { scope.launch { try { game.reset(); arrows = emptyList(); render(); say("Partida nueva ♟️") } catch (e: Exception) { say("Ups 😿 ${e.message?.take(120)}") } } })
+        chipTurn = chip("") {
+            scope.launch {
+                try {
+                    val err = game.flipTurn()
+                    if (err != null) say(err) else { arrows = emptyList(); render(); analyze() }
+                } catch (e: Exception) { say("Ups 😿 ${e.message?.take(120)}") }
+            }
+        }
+        val menuRow1 = LinearLayout(svc).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(chip("Nueva") { newGame() })
             addView(chip("Calibrar") { startCalibration() })
+            addView(chip("Perfiles") { showProfiles() })
+            addView(chipTurn)
+        }
+        val menuRow2 = LinearLayout(svc).apply {
+            orientation = LinearLayout.HORIZONTAL
             addView(chipSide)
             addView(chipMirror)
-            addView(chip("Tablero") { miniBoard?.let { _ -> mini?.visibility = if (mini?.visibility == View.VISIBLE) View.GONE else View.VISIBLE } })
+            addView(chip("Tablero") { mini?.visibility = if (mini?.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
         }
+        menuRow = LinearLayout(svc).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; addView(menuRow1); addView(menuRow2) }
         refreshChips()
 
         val p = LinearLayout(svc).apply {
@@ -187,12 +216,13 @@ class ClawdUi(private val svc: Context) {
             menuRow.visibility = if (menuRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
         wm.addView(p, lp)
-        panel = p; panelLp = lp
+        panel = p
     }
 
     private fun refreshChips() {
         chipSide.text = if (whiteBottom) "Abajo: blancas" else "Abajo: negras"
         chipMirror.text = if (mirror) "Espejo: sí" else "Espejo: no"
+        chipTurn.text = if (game.sideToMove == 'w') "Turno: blancas" else "Turno: negras"
     }
 
     private fun pill(label: String, color: String, onClick: () -> Unit) = Button(svc).apply {
@@ -240,6 +270,36 @@ class ClawdUi(private val svc: Context) {
         bubbleScroll.visibility = View.VISIBLE
     }
 
+    // ------------------------------------------------------------------ FF (free fix) y partida nueva
+    private fun toggleFree() {
+        freeMode = !freeMode
+        (btnFF.background as? GradientDrawable)?.setColor(if (freeMode) 0xFFF9A825.toInt() else Color.parseColor("#8D6E63"))
+        btnFF.setTextColor(if (freeMode) Color.BLACK else Color.WHITE)
+        game.clearSelection()
+        if (freeMode) {
+            menuRow.visibility = View.VISIBLE
+            say("🔧 FF activo: en el tablero pequeño mueve cualquier pieza a cualquier casilla (también capturando). " +
+                "Usa «Turno» si hace falta. Toca FF otra vez para terminar.")
+        } else {
+            say("FF terminado ✅")
+            analyze()
+        }
+        render()
+    }
+
+    private fun newGame() {
+        scope.launch {
+            try {
+                game.reset()
+                engine.newGame(); engineB.newGame()
+                synchronized(cache) { cache.clear() }
+                arrows = emptyList(); render()
+                say("Partida nueva ♟️")
+                analyze()
+            } catch (e: Exception) { say("Ups 😿 ${e.message?.take(120)}") }
+        }
+    }
+
     // ------------------------------------------------------------------ toques reales (Shizuku)
     private fun startListening() {
         stopListening()
@@ -258,7 +318,7 @@ class ClawdUi(private val svc: Context) {
     private fun stopListening() { listener?.stop(); listener = null }
 
     private fun overOurWindows(x: Float, y: Float): Boolean {
-        for (v in listOf<View?>(mini, panel)) {
+        for (v in listOf<View?>(mini, panel, calib, profilesWin)) {
             if (v == null || v.visibility != View.VISIBLE) continue
             val loc = IntArray(2); v.getLocationOnScreen(loc)
             if (x >= loc[0] && x <= loc[0] + v.width && y >= loc[1] && y <= loc[1] + v.height) return true
@@ -267,12 +327,20 @@ class ClawdUi(private val svc: Context) {
     }
 
     private fun onRawGesture(x1: Float, y1: Float, x2: Float, y2: Float) {
-        if (calib != null) return
+        if (calib != null || freeMode) return
         val b = board ?: return
         if (!b.contains(x2, y2) || overOurWindows(x2, y2)) return
         val moved = hypot(x2 - x1, y2 - y1) > dp(12)
         if (moved && (!b.contains(x1, y1) || overOurWindows(x1, y1))) return
-        onRealGesture(x1, y1, x2, y2, moved)
+        val a = squareAt(x1, y1); val c = squareAt(x2, y2)
+        scope.launch {
+            try {
+                if (moved) game.tap(a.first, a.second)
+                val mv = game.tap(c.first, c.second)
+                render()
+                if (mv) analyze()
+            } catch (e: Exception) { say("Stockfish ❌ ${e.message?.take(200)}") }
+        }
     }
 
     private fun squareAt(x: Float, y: Float): Pair<Int, Int> {
@@ -282,24 +350,18 @@ class ClawdUi(private val svc: Context) {
         return (if (whiteBottom) col else 7 - col) to (if (whiteBottom) 7 - row else row)
     }
 
-    private fun onRealGesture(x1: Float, y1: Float, x2: Float, y2: Float, moved: Boolean) {
-        val a = squareAt(x1, y1); val b = squareAt(x2, y2)
-        scope.launch {
-            try {
-                if (moved) game.tap(a.first, a.second)
-                val mv = game.tap(b.first, b.second)
-                render()
-                if (mv) analyze()
-            } catch (e: Exception) { say("Stockfish ❌ ${e.message?.take(200)}") }
-        }
-    }
-
     private fun onTapSquare(file: Int, rank: Int) {
         scope.launch {
             try {
-                val mv = game.tap(file, rank)
-                render()
-                if (mv) analyze()
+                if (freeMode) {
+                    val err = game.freeTap(file, rank)
+                    render()
+                    if (err != null) say(err)
+                } else {
+                    val mv = game.tap(file, rank)
+                    render()
+                    if (mv) analyze()
+                }
             } catch (e: Exception) { say("Stockfish ❌ ${e.message?.take(200)}") }
         }
     }
@@ -327,46 +389,53 @@ class ClawdUi(private val svc: Context) {
         val sel = game.selected
         miniBoard?.let { m ->
             m.placement = game.placement; m.whiteBottom = whiteBottom; m.selected = sel
-            m.targets = if (sel >= 0) game.targetsFor(sel) else emptySet()
+            m.targets = if (sel >= 0 && !freeMode) game.targetsFor(sel) else emptySet()
             m.lastMove = game.lastMove
             m.arrows = arrows.map { (it.from + it.to) to it.color }
             m.invalidate()
         }
         arrowsView?.let { a -> a.set(arrowPx()); a.setSelected(if (sel >= 0) squareRect(sel) else null) }
+        if (::chipTurn.isInitialized) refreshChips()
     }
 
-    // ------------------------------------------------------------------ análisis con Stockfish
-    private fun analyze() {
+    // ------------------------------------------------------------------ análisis con Stockfish (rápido, mismo resultado)
+    private fun cancelSearch() {
         job?.cancel()
+        engine.interrupt(); engineB.interrupt()      // corta la búsqueda en curso al instante
+    }
+
+    private fun analyze() {
+        cancelSearch()
+        val token = ++analysisId
+        val fen = game.fen
+        val legal = game.legal
         job = scope.launch {
             try {
-                val fen = game.fen
+                val t0 = SystemClock.elapsedRealtime()
                 val parts = fen.split(" ")
                 val stm = parts[1][0]
+                val other = if (stm == 'w') 'b' else 'w'
                 val canon = Chess.fromFen(parts[0])
-                if (game.legal.isEmpty()) {
+                if (legal.isEmpty()) {
                     val inCheck = Chess.kingAttacked(canon, white = stm == 'w')
                     arrows = emptyList(); render()
                     say(if (inCheck) "¡Jaque mate! Ganan las ${if (stm == 'w') "negras" else "blancas"} 🏁" else "Tablas por ahogado 🤝")
                     return@launch
                 }
-                say("Pensando… 🤔")
-                val picks = ArrayList<Pick>()
                 val notes = HashMap<Char, String>()
-                for (side in listOf(stm, if (stm == 'w') 'b' else 'w')) {
-                    val f = if (side == stm) fen else {
-                        if (Chess.kingAttacked(canon, white = side == 'b')) { notes[side] = "no aplica (rey en jaque)"; continue }
-                        "${parts[0]} $side ${parts[2]} - 0 1"
-                    }
-                    val an = engine.analyze(f, 450)
-                    if (an == null) { notes[side] = "sin jugadas legales"; continue }
-                    picks += Pick(side, an, canon[an.best[1] - '1'][an.best[0] - 'a'])
-                }
+                val fens = LinkedHashMap<Char, String>()
+                fens[stm] = fen
+                if (Chess.kingAttacked(canon, white = other == 'b')) notes[other] = "no aplica (rey en jaque)"
+                else fens[other] = "${parts[0]} $other ${parts[2]} - 0 1"
+
+                val picks = HashMap<Char, Pick>()
+                val done = HashSet<Char>()
+                fun pickOf(side: Char, an: StockfishEngine.Analysis) = Pick(side, an, canon[an.best[1] - '1'][an.best[0] - 'a'])
 
                 fun line(side: Char): String {
                     val label = if (side == 'w') "🔵 Blancas" else "🔴 Negras"
                     val mark = if (side == stm) "▶ " else ""
-                    val p = picks.firstOrNull { it.side == side } ?: return "$mark$label: ${notes[side] ?: "—"}"
+                    val p = picks[side] ?: return "$mark$label: ${notes[side] ?: "buscando…"}"
                     val a = p.an.best
                     val from = a.substring(0, 2); val to = a.substring(2, 4)
                     var s = if (p.piece.uppercaseChar() == 'K' && abs(from[0] - to[0]) == 2)
@@ -378,23 +447,104 @@ class ClawdUi(private val svc: Context) {
                     return "$mark$label: $s"
                 }
 
-                arrows = picks.map { Spec(it.an.best.substring(0, 2), it.an.best.substring(2, 4), if (it.side == 'w') Colors.BLUE else Colors.RED) }
-                render()
-                val nodes = picks.sumOf { it.an.nodes }
-                val depth = picks.maxOfOrNull { it.an.depth } ?: 0
-                val nodesTxt = if (nodes >= 1_000_000) String.format(Locale.US, "%.1fM", nodes / 1e6) else "${nodes / 1000}k"
-                say(line('w') + "\n" + line('b'), "⚙ ${engine.engineName} · prof. $depth · $nodesTxt nodos · ${game.moves.size} jugadas")
+                fun publish(isFinal: Boolean) {
+                    arrows = picks.values.map { Spec(it.an.best.substring(0, 2), it.an.best.substring(2, 4), if (it.side == 'w') Colors.BLUE else Colors.RED) }
+                    render()
+                    val depth = picks.values.maxOfOrNull { it.an.depth } ?: 0
+                    val nodes = picks.values.sumOf { it.an.nodes }
+                    val nodesTxt = if (nodes >= 1_000_000) String.format(Locale.US, "%.1fM", nodes / 1e6) else "${nodes / 1000}k"
+                    val secs = (SystemClock.elapsedRealtime() - t0) / 1000.0
+                    val foot = if (isFinal) "⚙ ${engine.engineName} · prof. $depth · $nodesTxt nodos · ${String.format(Locale.US, "%.2f", secs)}s"
+                    else "⚙ ${engine.engineName} · afinando… prof. $depth"
+                    say(line('w') + "\n" + line('b'), foot)
+                }
+
+                // los dos bandos se analizan A LA VEZ (cada uno con su motor) y se muestra la jugada provisional al instante
+                val tasks = fens.map { (side, f) ->
+                    async(Dispatchers.IO) {
+                        val cached = synchronized(cache) { cache[f] }
+                        if (cached != null) return@async side to cached
+                        if (side == stm && legal.size == 1) {                       // jugada forzada: no hace falta buscar
+                            val m = legal.first()
+                            return@async side to StockfishEngine.Analysis(m, null, null, m, 0, 0)
+                        }
+                        val eng = if (side == stm) engine else engineB
+                        side to eng.analyze(f, 450) { part ->
+                            handler.post {
+                                if (token == analysisId && side !in done) {
+                                    val old = picks[side]
+                                    if (old == null || part.depth >= old.an.depth) { picks[side] = pickOf(side, part); publish(false) }
+                                }
+                            }
+                        }
+                    }
+                }
+                for ((side, an) in tasks.awaitAll()) {
+                    done += side
+                    if (an == null) { notes[side] = "sin jugadas legales"; picks.remove(side); continue }
+                    picks[side] = pickOf(side, an)
+                    synchronized(cache) { cache[fens[side]!!] = an }
+                }
+                publish(true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 say("Stockfish ❌ ${e.message?.take(200)}")
             }
         }
     }
 
-    // ------------------------------------------------------------------ calibración: 4 puntos
+    // ------------------------------------------------------------------ calibraciones guardadas
+    private fun closeProfiles() {
+        profilesWin?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        profilesWin = null
+    }
+
+    private fun loadProfile(p: Profile) {
+        board = RectF(p.rect); whiteBottom = p.whiteBottom
+        Prefs.saveBoard(svc, p.rect, p.whiteBottom)
+        startListening(); render()
+        say("Calibración «${p.name}» cargada ✅")
+    }
+
+    private fun showProfiles() {
+        closeProfiles()
+        val root = FrameLayout(svc).apply { setBackgroundColor(0x99000000.toInt()); setOnClickListener { closeProfiles() } }
+        val card = LinearLayout(svc).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12)); isClickable = true
+            background = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(18).toFloat() }
+        }
+        card.addView(TextView(svc).apply { text = "Mis calibraciones"; textSize = 17f; setTextColor(DARK) })
+        val list = Prefs.profiles(svc)
+        if (list.isEmpty()) card.addView(TextView(svc).apply {
+            text = "Aún no hay ninguna. Se guardan solas cuando terminas de calibrar."
+            textSize = 13f; setTextColor(DARK); setPadding(0, dp(8), 0, dp(8))
+        })
+        list.forEachIndexed { i, p ->
+            val row = LinearLayout(svc).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, 0) }
+            row.addView(pill("${p.name} · ${if (p.whiteBottom) "blancas" else "negras"} abajo", "#D97757") { loadProfile(p); closeProfiles() },
+                LinearLayout.LayoutParams(0, dp(40), 1f))
+            row.addView(pill("✕", "#9E9E9E") { Prefs.deleteProfile(svc, i); showProfiles() },
+                LinearLayout.LayoutParams(dp(44), dp(40)).apply { leftMargin = dp(6) })
+            card.addView(row)
+        }
+        card.addView(pill("Cerrar", "#616161") { closeProfiles() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)).apply { topMargin = dp(10) })
+        root.addView(card, FrameLayout.LayoutParams(dp(310), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        wm.addView(root, params(screenW, screenH, FULL).apply { x = 0; y = 0 })
+        profilesWin = root
+    }
+
+    // ------------------------------------------------------------------ calibración: 4 puntos arrastrables
     private fun startCalibration() {
         calib?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        closeProfiles()
         stopListening()
         val pts = ArrayList<PointF>()
+        board?.let { b ->                                    // si ya hay una calibración, se parte de ella para ajustarla
+            pts += PointF(b.left, b.top); pts += PointF(b.right, b.top)
+            pts += PointF(b.right, b.bottom); pts += PointF(b.left, b.bottom)
+        }
         val corners = listOf("SUPERIOR IZQUIERDA", "SUPERIOR DERECHA", "INFERIOR DERECHA", "INFERIOR IZQUIERDA")
         val root = FrameLayout(svc)
 
@@ -405,49 +555,74 @@ class ClawdUi(private val svc: Context) {
         }
 
         val buttons = LinearLayout(svc).apply {
-            orientation = LinearLayout.HORIZONTAL; visibility = View.GONE; gravity = Gravity.CENTER
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+            visibility = if (pts.size == 4) View.VISIBLE else View.GONE
         }
         val draw = object : View(svc) {
             val dim = Paint().apply { color = 0x88000000.toInt() }
             val pt = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0xFFFF5252.toInt(); strokeWidth = dp(3).toFloat() }
+            val guide = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0x66FF5252; strokeWidth = dp(1).toFloat() }
             val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0xAAFFFFFF.toInt(); strokeWidth = dp(1).toFloat() }
-            val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = dp(17).toFloat(); textAlign = Paint.Align.CENTER }
+            val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = dp(16).toFloat(); textAlign = Paint.Align.CENTER }
             override fun onDraw(c: Canvas) {
                 c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dim)
-                for (p in pts) { c.drawCircle(p.x, p.y, dp(10).toFloat(), pt); c.drawLine(p.x - dp(18), p.y, p.x + dp(18), p.y, pt); c.drawLine(p.x, p.y - dp(18), p.x, p.y + dp(18), pt) }
+                for (p in pts) {
+                    c.drawLine(0f, p.y, width.toFloat(), p.y, guide)            // líneas guía: ayudan a alinear con el borde del tablero
+                    c.drawLine(p.x, 0f, p.x, height.toFloat(), guide)
+                    c.drawCircle(p.x, p.y, dp(10).toFloat(), pt)
+                    c.drawLine(p.x - dp(18), p.y, p.x + dp(18), p.y, pt); c.drawLine(p.x, p.y - dp(18), p.x, p.y + dp(18), pt)
+                }
                 if (pts.size == 4) {
                     val r = rectFrom(); val s = r.width() / 8f
                     for (k in 0..8) { c.drawLine(r.left + k * s, r.top, r.left + k * s, r.bottom, grid); c.drawLine(r.left, r.top + k * s, r.right, r.top + k * s, grid) }
-                    c.drawText("¿La cuadrícula coincide con el tablero? Elige tu lado:", width / 2f, dp(90).toFloat(), txt)
+                    c.drawText("Desliza los puntos hasta ajustar la cuadrícula.", width / 2f, dp(80).toFloat(), txt)
+                    c.drawText("Luego elige tu lado:", width / 2f, dp(104).toFloat(), txt)
                 } else {
                     c.drawText("Calibrar tablero (${pts.size + 1}/4)", width / 2f, dp(80).toFloat(), txt)
-                    c.drawText("Toca la esquina ${corners[pts.size]}", width / 2f, dp(106).toFloat(), txt)
+                    c.drawText("Toca la esquina ${corners[pts.size]}", width / 2f, dp(104).toFloat(), txt)
                 }
             }
         }
+        var drag = -1; var gx = 0f; var gy = 0f
         draw.setOnTouchListener { _, e ->
-            if (e.actionMasked == MotionEvent.ACTION_UP && pts.size < 4) {
-                pts += PointF(e.rawX, e.rawY)
-                if (pts.size == 4) buttons.visibility = View.VISIBLE
-                draw.invalidate()
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    var best = -1; var bd = dp(56).toFloat()
+                    pts.forEachIndexed { i, p -> val d = hypot(p.x - e.rawX, p.y - e.rawY); if (d < bd) { bd = d; best = i } }
+                    if (best >= 0) { drag = best; gx = pts[best].x - e.rawX; gy = pts[best].y - e.rawY }   // se agarra sin saltar al dedo
+                    else if (pts.size < 4) { pts += PointF(e.rawX, e.rawY); drag = pts.lastIndex; gx = 0f; gy = 0f }
+                    draw.invalidate()
+                }
+                MotionEvent.ACTION_MOVE -> if (drag >= 0) { pts[drag].set(e.rawX + gx, e.rawY + gy); draw.invalidate() }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    drag = -1
+                    if (pts.size == 4) buttons.visibility = View.VISIBLE
+                    draw.invalidate()
+                }
             }
             true
         }
 
         fun finish(wb: Boolean) {
             val r = rectFrom()
-            if (r.width() < screenW * 0.3f) { say("Ese tablero salió muy pequeño 😿 Repite la calibración."); pts.clear(); buttons.visibility = View.GONE; draw.invalidate(); return }
+            if (r.width() < screenW * 0.3f) {
+                say("Ese tablero salió muy pequeño 😿 Repite la calibración.")
+                pts.clear(); buttons.visibility = View.GONE; draw.invalidate(); return
+            }
             board = r; whiteBottom = wb
             Prefs.saveBoard(svc, r, wb)
+            val name = Prefs.addProfile(svc, r, wb)           // además se guarda en «Mis calibraciones»
             try { wm.removeView(root) } catch (_: Exception) {}
             calib = null
             if (mirror) startListening()
-            refreshChips(); render()
-            say("¡Listo! Tablero calibrado ✅ Haz tu jugada en el juego.")
+            render()
+            say("¡Listo! Calibración guardada como «$name» ✅ Haz tu jugada en el juego.")
         }
         buttons.addView(pill("Blancas abajo", "#D97757") { finish(true) })
-        buttons.addView(pill("Negras abajo", "#5D4037") { finish(false) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
-        buttons.addView(pill("Repetir", "#616161") { pts.clear(); buttons.visibility = View.GONE; draw.invalidate() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
+        buttons.addView(pill("Negras abajo", "#5D4037") { finish(false) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
+        buttons.addView(pill("Repetir", "#616161") { pts.clear(); buttons.visibility = View.GONE; draw.invalidate() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
 
         root.addView(draw, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(buttons, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply { bottomMargin = dp(140) })

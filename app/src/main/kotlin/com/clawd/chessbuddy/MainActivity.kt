@@ -1,5 +1,6 @@
 package com.clawd.chessbuddy
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -10,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -50,6 +52,7 @@ class MainActivity : ComponentActivity() {
 
         col.addView(button("1. Dar permisos con Shizuku") { step1() })
         col.addView(button("2. Iniciar Clawd") { start() })
+        col.addView(button("Mis calibraciones") { manageProfiles() })
         col.addView(button("Probar Stockfish") { testEngine() })
         col.addView(button("Detener Clawd") {
             startService(Intent(this, ClawdService::class.java).setAction(ClawdService.ACTION_STOP))
@@ -62,6 +65,7 @@ class MainActivity : ComponentActivity() {
                 "• Juega normal: Clawd lee tus toques del táctil y los copia en el tablero pequeño.\n" +
                 "• Cuando el rival mueva, tócalo en el tablero pequeño (pieza y destino).\n" +
                 "• Clawd te dice la mejor jugada para blancas y negras, con flechas. Toca a Clawd para ver su menú.\n" +
+                "• FF (free fix): mueve cualquier pieza a cualquier casilla del tablero pequeño para corregir un error.\n" +
                 "Todo funciona sin internet."
         })
         setContentView(ScrollView(this).apply { addView(col) })
@@ -110,12 +114,29 @@ class MainActivity : ComponentActivity() {
         Handler(Looper.getMainLooper()).postDelayed({ moveTaskToBack(true) }, 400)
     }
 
+    private fun manageProfiles() {
+        val list = Prefs.profiles(this)
+        if (list.isEmpty()) { toast("Aún no tienes calibraciones. Se guardan solas al calibrar."); return }
+        AlertDialog.Builder(this).setTitle("Mis calibraciones")
+            .setItems(list.map { "${it.name} · ${if (it.whiteBottom) "blancas" else "negras"} abajo" }.toTypedArray()) { _, i -> editProfile(i) }
+            .setNegativeButton("Cerrar", null).show()
+    }
+
+    private fun editProfile(i: Int) {
+        val p = Prefs.profiles(this).getOrNull(i) ?: return
+        val et = EditText(this).apply { setText(p.name); setSingleLine() }
+        AlertDialog.Builder(this).setTitle("Calibración").setView(et)
+            .setPositiveButton("Renombrar") { _, _ -> Prefs.renameProfile(this, i, et.text.toString()); toast("Guardado ✅") }
+            .setNegativeButton("Eliminar") { _, _ -> Prefs.deleteProfile(this, i); toast("Eliminada") }
+            .setNeutralButton("Cancelar", null).show()
+    }
+
     private fun testEngine() {
         status.text = "Probando Stockfish…"
         Thread {
             val eng = StockfishEngine(this)
             val msg = try {
-                val st = runBlocking { eng.state(listOf("e2e4", "e7e5")) }
+                val st = runBlocking { eng.state(Game.START_FEN, listOf("e2e4", "e7e5")) }
                 val r = runBlocking { eng.analyze(st.first, 300) }
                 "Stockfish OK ✅ ${eng.engineName} · ${st.second.size} jugadas legales tras 1.e4 e5 · mejor: ${r?.best} · prof. ${r?.depth} · ${r?.nodes} nodos"
             } catch (e: Exception) { "Stockfish ❌ ${e.message}" } finally { eng.close() }

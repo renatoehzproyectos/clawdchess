@@ -15,3 +15,8 @@ Android Studio o GitHub Actions (`.github/workflows/build.yml`). Stockfish va pa
 ## Límites
 - Solo ve toques físicos del táctil (no los que inyecte otra app, p. ej. un cursor/mousepad). Para eso, usa el tablero pequeño.
 - Pensado para pantalla en vertical. Coronación: siempre dama.
+
+## Novedades
+- **FF (free fix):** mueve cualquier pieza a cualquier casilla del tablero pequeño (también capturando) para corregir errores. Chip «Turno» para cambiar a quién le toca.
+- **Calibraciones guardadas:** cada calibración se guarda sola (chip «Perfiles» y botón «Mis calibraciones» para cargar, renombrar o borrar). Los 4 puntos se pueden deslizar para ajustarlos.
+- **Análisis más rápido, mismo resultado:** los dos bandos se calculan a la vez con dos motores, la jugada provisional aparece al instante y se afina, se conserva la memoria del motor entre jugadas, las búsquedas en curso se cortan al instante al mover y las jugadas forzadas no se buscan.
