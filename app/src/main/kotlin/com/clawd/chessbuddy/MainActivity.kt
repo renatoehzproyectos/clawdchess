@@ -3,7 +3,10 @@ package com.clawd.chessbuddy
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -12,6 +15,8 @@ import android.os.Looper
 import android.provider.Settings
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
+import android.os.SystemClock
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -53,6 +58,7 @@ class MainActivity : ComponentActivity() {
         col.addView(button("1. Dar permisos con Shizuku") { step1() })
         col.addView(button("2. Iniciar Clawd") { start() })
         col.addView(button("Mis calibraciones") { manageProfiles() })
+        col.addView(button("Probar captura de pantalla") { testCapture() })
         col.addView(button("Probar Stockfish") { testEngine() })
         col.addView(button("Detener Clawd") {
             startService(Intent(this, ClawdService::class.java).setAction(ClawdService.ACTION_STOP))
@@ -65,6 +71,7 @@ class MainActivity : ComponentActivity() {
                 "• Juega normal: Clawd lee tus toques del táctil y los copia en el tablero pequeño.\n" +
                 "• El rival: Clawd lo ve solo en pantalla (Rastreo). Si falla, tócalo en el tablero pequeño.\n" +
                 "• Para que el rastreo parta bien, toca «Nueva» al empezar la partida con las piezas en su sitio.\n" +
+                "• Si el rastreo no ve nada: «Probar captura de pantalla» muestra lo que ve Clawd; y la franja oscura 👁 sobre el panel dice qué está pasando.\n" +
                 "• Clawd comenta cada jugada: qué significó, si fue buena y por qué te recomienda la siguiente.\n" +
                 "• Clawd te dice la mejor jugada para blancas y negras, con flechas. Toca a Clawd para ver su menú.\n" +
                 "• FF (free fix): mueve cualquier pieza a cualquier casilla del tablero pequeño para corregir un error.\n" +
@@ -114,6 +121,57 @@ class MainActivity : ComponentActivity() {
         if (!Settings.canDrawOverlays(this)) { toast("Primero el paso 1 (permisos)"); return }
         ContextCompat.startForegroundService(this, Intent(this, ClawdService::class.java).setAction(ClawdService.ACTION_START))
         Handler(Looper.getMainLooper()).postDelayed({ moveTaskToBack(true) }, 400)
+    }
+
+    /** Captura la pantalla y muestra el tablero calibrado con su cuadrícula y los puntos de muestra del rastreo. */
+    private fun testCapture() {
+        if (!ShizukuHelper.granted()) { toast("Primero el paso 1 (Shizuku)"); return }
+        status.text = "Capturando…"
+        Thread {
+            try {
+                val t0 = SystemClock.elapsedRealtime()
+                val res = ScreenGrabber.use { f ->
+                    val ms = SystemClock.elapsedRealtime() - t0
+                    val b = Prefs.board(this)
+                    val sx = f.w / resources.displayMetrics.widthPixels.toFloat()
+                    val rx = ((b?.left ?: 0f)).toInt().coerceIn(0, f.w - 2)
+                    val ry = ((b?.top ?: 0f)).toInt().coerceIn(0, f.h - 2)
+                    val rw = (b?.width()?.toInt() ?: f.w).coerceIn(1, f.w - rx)
+                    val rh = (b?.height()?.toInt() ?: f.h).coerceIn(1, f.h - ry)
+                    val px = IntArray(rw * rh)
+                    var sum = 0L
+                    for (y in 0 until rh) for (x in 0 until rw) {
+                        val c = ScreenGrabber.rgb(f, rx + x, ry + y)
+                        px[y * rw + x] = 0xFF000000.toInt() or c
+                        if (y % 8 == 0 && x % 8 == 0) sum += ((c shr 16) and 255) + ((c shr 8) and 255) + (c and 255)
+                    }
+                    val bmp = Bitmap.createBitmap(px, rw, rh, Bitmap.Config.ARGB_8888)
+                    val tw = 640; val th = (640f * rh / rw).toInt()
+                    val out = Bitmap.createScaledBitmap(bmp, tw, th, true).copy(Bitmap.Config.ARGB_8888, true)
+                    if (b != null) {
+                        val cv = Canvas(out)
+                        val grid = Paint().apply { color = 0xAAFF5252.toInt(); strokeWidth = 2f }
+                        val dot = Paint().apply { color = 0xFFFFEB3B.toInt() }
+                        val sq = tw / 8f
+                        for (k in 0..8) { cv.drawLine(k * sq, 0f, k * sq, th.toFloat(), grid); cv.drawLine(0f, k * sq, tw.toFloat(), k * sq, grid) }
+                        for (r in 0..7) for (c in 0..7) for (k in 0 until 25)
+                            cv.drawCircle((c + 0.25f + 0.125f * (k % 5)) * sq, (r + 0.25f + 0.125f * (k / 5)) * sq, 1.6f, dot)
+                    }
+                    val avg = sum / ((rw / 8 + 1) * (rh / 8 + 1) * 3L)
+                    Triple(out, "Captura OK: ${f.w}×${f.h}, formato ${f.fmt}, cabecera ${f.off} bytes, $ms ms" +
+                        (if (avg < 3) "\n⚠ la imagen salió NEGRA (¿pantalla protegida?)" else "") +
+                        (if (b == null) "\nAún no hay calibración: se muestra toda la pantalla." else "\nLa cuadrícula roja debe coincidir con las casillas."), sx)
+                }
+                runOnUiThread {
+                    onResume()
+                    val iv = ImageView(this).apply { setImageBitmap(res.first); adjustViewBounds = true }
+                    AlertDialog.Builder(this).setTitle("Prueba de captura").setMessage(res.second).setView(iv)
+                        .setPositiveButton("Cerrar", null).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { status.text = "Captura ❌ ${e.message}"; toast("Captura falló: ${e.message?.take(120)}") }
+            }
+        }.start()
     }
 
     private fun manageProfiles() {

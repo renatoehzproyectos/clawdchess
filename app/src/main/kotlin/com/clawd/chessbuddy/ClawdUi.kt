@@ -66,6 +66,8 @@ class ClawdUi(private val svc: Context) {
     private var analysisId = 0
     private var listener: ShellTouchListener? = null
     private var trackingOn = true
+    @Volatile private var arrowsHidden = false
+    private lateinit var trackStatus: TextView
     private var commentOn = true
     private var lastCtx: Commentary.Ctx? = null
     @Volatile private var blocked: List<RectF> = emptyList()
@@ -77,7 +79,7 @@ class ClawdUi(private val svc: Context) {
         override fun whiteBottom() = this@ClawdUi.whiteBottom
         override fun screenSize() = screenW to screenH
         override fun blockedRects() = blocked
-        override fun arrowsPx() = arrowPx()
+        override fun arrowsPx() = if (arrowsHidden) emptyList() else arrowPx()
         override fun canon() = Chess.fromFen(game.placement)
         override fun legalMoves() = game.legal
         override fun sideToMove() = game.sideToMove
@@ -86,6 +88,8 @@ class ClawdUi(private val svc: Context) {
         override fun lastMove() = game.lastMove
         override fun detected(uci: String) { applyDetected(uci) }
         override fun message(msg: String) { say(msg) }
+        override fun status(text: String) { setTrackStatus(text) }
+        override fun pollChanged() { updateArrowsVisibility() }
     })
 
     private var arrowsView: ArrowsView? = null
@@ -184,6 +188,11 @@ class ClawdUi(private val svc: Context) {
             addView(inner); visibility = View.GONE
         }
 
+        trackStatus = TextView(svc).apply {
+            textSize = 10f; setTextColor(Color.WHITE); visibility = View.GONE
+            background = GradientDrawable().apply { setColor(0xCC2B1A14.toInt()); cornerRadius = dp(8).toFloat() }
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
         val mascot = ClawdView(svc)
         ObjectAnimator.ofFloat(mascot, "translationY", 0f, -dp(3).toFloat()).apply {
             duration = 700; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE; start()
@@ -240,6 +249,7 @@ class ClawdUi(private val svc: Context) {
         val p = LinearLayout(svc).apply {
             orientation = LinearLayout.VERTICAL
             addView(bubbleScroll, LinearLayout.LayoutParams(dp(300), ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(trackStatus, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3); bottomMargin = dp(3) })
             addView(menuRow)
             addView(row)
         }
@@ -320,12 +330,36 @@ class ClawdUi(private val svc: Context) {
     // ------------------------------------------------------------------ seguimiento automático de piezas
     private fun startTracking() {
         if (!trackingOn || board == null || calib != null) return
-        if (!ShizukuHelper.granted()) return
+        if (!ShizukuHelper.granted()) {
+            say("Rastreo: Shizuku no está listo 😿 Ábrelo, dale permiso a Clawd y reinicia Clawd.")
+            return
+        }
         updateBlocked()
+        trackStatus.visibility = View.VISIBLE
+        setTrackStatus("👁 iniciando…")
         tracker.start()
     }
 
-    private fun stopTracking() { tracker.stop() }
+    private fun stopTracking() {
+        tracker.stop()
+        if (::trackStatus.isInitialized) trackStatus.visibility = View.GONE
+        arrowsHidden = false
+        arrowsView?.visibility = View.VISIBLE
+    }
+
+    private fun setTrackStatus(t: String) {
+        if (!::trackStatus.isInitialized) return
+        trackStatus.text = t
+        trackStatus.visibility = View.VISIBLE
+        trackStatus.post { updateBlocked() }
+    }
+
+    /** Mientras se vigila la pantalla, las flechas del tablero real se ocultan (se ven en el tablero pequeño). */
+    private fun updateArrowsVisibility() {
+        val hide = tracker.waiting()
+        arrowsHidden = hide
+        arrowsView?.visibility = if (hide) View.INVISIBLE else View.VISIBLE
+    }
 
     private fun makeCtx(): Commentary.Ctx? {
         val u = game.moves.lastOrNull() ?: return null
@@ -478,6 +512,7 @@ class ClawdUi(private val svc: Context) {
         arrowsView?.let { a -> a.set(arrowPx()); a.setSelected(if (sel >= 0) squareRect(sel) else null) }
         if (::chipTurn.isInitialized) refreshChips()
         tracker.updatePoll()
+        updateArrowsVisibility()
     }
 
     // ------------------------------------------------------------------ análisis con Stockfish (rápido, mismo resultado)

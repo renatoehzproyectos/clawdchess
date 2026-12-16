@@ -24,3 +24,8 @@ Android Studio o GitHub Actions (`.github/workflows/build.yml`). Stockfish va pa
 ## Comentarios y seguimiento automático
 - **Comentarios:** tras cada jugada Clawd explica qué significó (jaques, capturas, horquillas, clavadas, desarrollo, enroque…), si fue buena según Stockfish (pérdida en peones), qué era mejor y por qué recomienda la siguiente, con la línea principal en notación algebraica y el nombre de la apertura. Todo se calcula en el teléfono con datos reales de la posición.
 - **Rastreo del rival:** con Shizuku se captura la pantalla (`screencap`), cada casilla tiene 25 puntos de muestra invisibles, y se busca qué jugada legal explica exactamente las casillas que cambiaron. Ignora las flechas y las ventanas de Clawd. Se activa/desactiva con el chip «Rastreo».
+
+## Diagnóstico del rastreo
+- Franja 👁 sobre el panel: estado en vivo (preparando, referencia tomada, hay movimiento, vigilando, cambio sin explicar: casillas…, detectada e2e4 ✅) más capturas por segundo y milisegundos por captura.
+- «Probar captura de pantalla» (en la app): muestra la captura del tablero con la cuadrícula y los puntos de muestra para comprobar que coincide.
+- Mientras se vigila al rival, las flechas del tablero real se ocultan (se ven en el tablero pequeño); vuelven en tu turno.
