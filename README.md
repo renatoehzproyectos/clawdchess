@@ -32,3 +32,9 @@ Android Studio o GitHub Actions (`.github/workflows/build.yml`). Stockfish va pa
 
 ## Juegos con botones animados (p. ej. Roblox)
 El rastreo aprende en los primeros segundos qué casillas cambian solas (monedas, coronas, destellos…) y las ignora; la franja 👁 indica cuántas. La captura lee solo las filas hasta el borde del tablero (más rápida). Si el juego ya iba empezado al abrir Clawd, pon la posición con FF o toca «Nueva» en la próxima partida.
+
+## Detección de todo tipo de toques
+- **Táctil y dispositivos virtuales:** se escuchan todos los dispositivos de entrada con coordenadas absolutas (pantalla física y los que creen otras apps por uinput), y cada 3 s se buscan nuevos.
+- **Toques inyectados por software** (accesibilidad, `input tap`, cursores/mousepads): no pasan por /dev/input, pero se ven en la pantalla. El rastreo ahora vigila también en tu turno (cada ~0,35 s; más rápido mientras espera una jugada) y registra cualquier jugada que vea hacerse.
+- Para no confundir **seleccionar** una pieza con **moverla**, una jugada solo se acepta si su casilla de origen queda vacía y se confirma en dos capturas seguidas.
+- Consumo: el vigilado continuo gasta algo más de batería; el chip «Rastreo: no» lo apaga.

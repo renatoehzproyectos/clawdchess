@@ -68,7 +68,7 @@ class MainActivity : ComponentActivity() {
             text = "Cómo se usa\n" +
                 "• Con Shizuku en marcha, toca el paso 1: pide el permiso y concede solo la superposición y las notificaciones.\n" +
                 "• Toca «Iniciar Clawd», abre tu partida y toca las 4 esquinas del tablero cuando te lo pida (una sola vez).\n" +
-                "• Juega normal: Clawd lee tus toques del táctil y los copia en el tablero pequeño.\n" +
+                "• Juega normal: Clawd lee los toques de todos los dispositivos táctiles (también los virtuales de otras apps) y, además, vigila la pantalla: si tu jugada la hace un cursor o mousepad que inyecta toques, la ve moverse y la registra igual.\n" +
                 "• El rival: Clawd lo ve solo en pantalla (Rastreo). Si falla, tócalo en el tablero pequeño.\n" +
                 "• Para que el rastreo parta bien, toca «Nueva» al empezar la partida con las piezas en su sitio.\n" +
                 "• Si el rastreo no ve nada: «Probar captura de pantalla» muestra lo que ve Clawd; y la franja oscura 👁 sobre el panel dice qué está pasando.\n" +
@@ -154,8 +154,8 @@ class MainActivity : ComponentActivity() {
                         val dot = Paint().apply { color = 0xFFFFEB3B.toInt() }
                         val sq = tw / 8f
                         for (k in 0..8) { cv.drawLine(k * sq, 0f, k * sq, th.toFloat(), grid); cv.drawLine(0f, k * sq, tw.toFloat(), k * sq, grid) }
-                        for (r in 0..7) for (c in 0..7) for (k in 0 until 25)
-                            cv.drawCircle((c + 0.25f + 0.125f * (k % 5)) * sq, (r + 0.25f + 0.125f * (k / 5)) * sq, 1.6f, dot)
+                        for (r in 0..7) for (c in 0..7) for (k in 0 until BoardTracker.N)
+                            cv.drawCircle((c + BoardTracker.pos(k % BoardTracker.G)) * sq, (r + BoardTracker.pos(k / BoardTracker.G)) * sq, 1.6f, dot)
                     }
                     val avg = sum / ((rw / 8 + 1) * (rh / 8 + 1) * 3L)
                     Triple(out, "Captura OK: ${f.w}×${f.h}, formato ${f.fmt}, cabecera ${f.off} bytes, $ms ms" +

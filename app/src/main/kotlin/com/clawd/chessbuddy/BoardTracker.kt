@@ -10,6 +10,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /** Captura la pantalla con `screencap` (permisos de shell vía Shizuku, sin diálogos). */
 object ScreenGrabber {
@@ -81,6 +82,12 @@ object ScreenGrabber {
  */
 class BoardTracker(private val host: Host) {
 
+    companion object {
+        const val G = 7                       // rejilla de muestras por casilla (7x7)
+        const val N = G * G
+        fun pos(i: Int) = 0.15f + 0.7f * i / (G - 1)
+    }
+
     interface Host {
         fun boardRect(): RectF?
         fun whiteBottom(): Boolean
@@ -99,11 +106,14 @@ class BoardTracker(private val host: Host) {
         fun pollChanged()                      // cambió «esperando al rival»: mostrar/ocultar flechas
     }
 
-    private class Sig { val col = IntArray(64 * 25); val ok = BooleanArray(64 * 25) }
+    private class Sig {
+        val col = IntArray(64 * N); val ok = BooleanArray(64 * N)
+        val std = FloatArray(64); val stdOk = BooleanArray(64)      // cuánta textura hay en la casilla (vacía = plana)
+    }
 
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var enabled = false
-    @Volatile private var poll = true
+    @Volatile private var waitingFlag = false
     @Volatile private var gen = 0
     @Volatile private var captures = 0
     @Volatile private var lastGrabMs = 0L
@@ -118,6 +128,8 @@ class BoardTracker(private val host: Host) {
     private val pending = ArrayList<String>()
     private var pendingSq: Set<Int> = emptySet()
     private var pendingSince = 0L
+    private var cand: String? = null
+    private var candN = 0
 
     fun start() {
         if (enabled) return
@@ -148,7 +160,7 @@ class BoardTracker(private val host: Host) {
 
     fun updatePoll() {
         val w = waiting()
-        poll = enabled && (w || !host.mirrorOn())
+        waitingFlag = w
         if (w != lastWaiting) { lastWaiting = w; handler.post { host.pollChanged() } }
     }
 
@@ -174,11 +186,29 @@ class BoardTracker(private val host: Host) {
         return s
     }
 
+    /** Casillas que se vacían al jugar [m]: origen, torre del enroque o peón capturado al paso. */
+    private fun leaving(m: String, c: Array<CharArray>): List<Int> {
+        val ff = m[0] - 'a'; val fr = m[1] - '1'; val tf = m[2] - 'a'; val tr = m[3] - '1'
+        val out = arrayListOf(fr * 8 + ff)
+        val p = c[fr][ff].uppercaseChar()
+        if (p == 'K' && abs(tf - ff) == 2) out += if (tf > ff) fr * 8 + 7 else fr * 8
+        if (p == 'P' && ff != tf && c[tr][tf] == '.') out += fr * 8 + tf
+        return out
+    }
+
+    /** Distingue MOVER una pieza de solo SELECCIONARLA: al mover, la casilla de origen queda plana (vacía). */
+    private fun vacated(m: String, c: Array<CharArray>, r: Sig, s: Sig, nz: Set<Int>): Boolean {
+        for (q in leaving(m, c)) {
+            if (q in nz || !r.stdOk[q] || !s.stdOk[q]) continue
+            if (s.std[q] >= 0.45f * r.std[q] + 3f) return false
+        }
+        return true
+    }
+
     // ------------------------------------------------------------------ hilo de captura
     private fun loop(my: Int) {
         var fails = 0
         while (enabled && my == gen) {
-            if (!poll) { try { Thread.sleep(150) } catch (_: InterruptedException) {}; continue }
             val rect = host.boardRect()
             if (rect == null) { Thread.sleep(300); continue }
             val t0 = SystemClock.elapsedRealtime()
@@ -197,8 +227,10 @@ class BoardTracker(private val host: Host) {
                     return
                 }
             }
+            // esperando una jugada: lo más rápido posible; en tu turno se vigila más despacio (atrapa toques inyectados por otras apps)
+            val minGap = if (waitingFlag) 60L else 350L
             val dt = SystemClock.elapsedRealtime() - t0
-            if (dt < 60) Thread.sleep(60 - dt)
+            if (dt < minGap) Thread.sleep(minGap - dt)
         }
     }
 
@@ -226,16 +258,25 @@ class BoardTracker(private val host: Host) {
             val file = s % 8; val rank = s / 8
             val col = if (wb) file else 7 - file; val row = if (wb) 7 - rank else rank
             val x0 = rect.left + col * sq; val y0 = rect.top + row * sq
-            for (k in 0 until 25) {
-                // puntos concentrados en el centro de la casilla, donde está la pieza
-                val px = x0 + (0.25f + 0.125f * (k % 5)) * sq
-                val py = y0 + (0.25f + 0.125f * (k / 5)) * sq
+            var cnt = 0; var sum = 0.0; var sum2 = 0.0
+            for (k in 0 until N) {
+                val px = x0 + pos(k % G) * sq
+                val py = y0 + pos(k / G) * sq
                 var masked = blocked.any { px >= it.left - 6 && px <= it.right + 6 && py >= it.top - 6 && py <= it.bottom + 6 } ||
                     arrows.any { hitArrow(px, py, it) }
                 val ix = (px * sx).toInt().coerceIn(0, fr.w - 1); val iy = (py * sy).toInt().coerceIn(0, fr.h - 1)
                 if (iy >= fr.rows) masked = true                      // fila que no se llegó a leer
-                sig.col[s * 25 + k] = if (masked) 0 else ScreenGrabber.rgb(fr, ix, iy)
-                sig.ok[s * 25 + k] = !masked
+                val c = if (masked) 0 else ScreenGrabber.rgb(fr, ix, iy)
+                sig.col[s * N + k] = c
+                sig.ok[s * N + k] = !masked
+                if (!masked) {
+                    val l = ((c shr 16) and 255) * 0.30 + ((c shr 8) and 255) * 0.59 + (c and 255) * 0.11
+                    cnt++; sum += l; sum2 += l * l
+                }
+            }
+            if (cnt >= 12) {
+                val m = sum / cnt
+                sig.std[s] = sqrt(max(0.0, sum2 / cnt - m * m)).toFloat(); sig.stdOk[s] = true
             }
         }
         return sig
@@ -250,15 +291,15 @@ class BoardTracker(private val host: Host) {
         for (s in 0 until 64) {
             if (s in skip) { unk += s; continue }
             var valid = 0; var diff = 0
-            for (k in 0 until 25) {
-                val i = s * 25 + k
+            for (k in 0 until N) {
+                val i = s * N + k
                 if (!a.ok[i] || !b.ok[i]) continue
                 valid++
                 val x = a.col[i]; val y = b.col[i]
                 val d = max(abs(((x shr 16) and 255) - ((y shr 16) and 255)), max(abs(((x shr 8) and 255) - ((y shr 8) and 255)), abs((x and 255) - (y and 255))))
                 if (d > 12) diff++
             }
-            if (valid < 8) unk += s else if (diff >= 2 && diff * 100 >= valid * 8) ch += s
+            if (valid < 12) unk += s else if (diff >= 2 && diff * 100 >= valid * 8) ch += s
         }
         return ch to unk
     }
@@ -298,6 +339,7 @@ class BoardTracker(private val host: Host) {
         }
         val rem = d - pendingSq - tol
         if (rem.isEmpty()) {
+            cand = null; candN = 0
             if (pending.isNotEmpty()) {
                 ref = s; tol = squares(pending.last()); pending.clear(); pendingSq = emptySet()
                 status("tu jugada confirmada ✓", true); updatePoll()
@@ -313,17 +355,22 @@ class BoardTracker(private val host: Host) {
             if (!wild.containsAll(af)) continue
             val real = af.count { it in d }
             if (real == 0) continue
+            if (!vacated(m, canon, r, s, nz)) continue
             val extra = (rem - af).size
             if (extra > 2) continue
             val score = real * 10 - extra * 4 + (if (m.length == 4 || m.endsWith("q")) 1 else 0)   // coronación: dama
             if (score > bestScore) { bestScore = score; best = m }
         }
         if (best != null) {
+            if (best == cand) candN++ else { cand = best; candN = 1 }
+            if (candN < 2) { status("posible jugada $best…"); return }          // se confirma en dos capturas seguidas
+            cand = null; candN = 0
             ref = s; tol = affected(best, canon); pending.clear(); pendingSq = emptySet()
             status("detectada $best ✅", true)
             host.detected(best)
             updatePoll()
         } else {
+            cand = null; candN = 0
             status("cambio sin explicar: ${rem.sorted().joinToString(" ") { sqName(it) }}")
         }
     }
