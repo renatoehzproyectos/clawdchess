@@ -9,28 +9,39 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 
 /** Captura la pantalla con `screencap` (permisos de shell vía Shizuku, sin diálogos). */
 object ScreenGrabber {
-    class Frame(val w: Int, val h: Int, val fmt: Int, val data: ByteArray, val off: Int)
+    class Frame(val w: Int, val h: Int, val fmt: Int, val data: ByteArray, val off: Int, val rows: Int)
     private var buf = ByteArray(0)
+    private var headerSize = 0          // se aprende en la primera captura completa
 
     /** Captura un cuadro y ejecuta [block] con él mientras nadie más puede reutilizar el búfer. */
     @Synchronized
-    fun <T> use(block: (Frame) -> T): T = block(grab())
+    fun <T> use(maxY: Int = Int.MAX_VALUE, block: (Frame) -> T): T = block(grab(maxY))
 
-    /** screencap crudo: cabecera de 4 enteros (ancho, alto, formato, espacio de color) + píxeles RGBA. */
+    /**
+     * screencap crudo: cabecera (ancho, alto, formato, espacio de color) + píxeles RGBA por filas.
+     * Con [maxY] se deja de leer en cuanto llegan las filas necesarias (el tablero suele estar en la mitad de arriba):
+     * la captura es bastante más rápida.
+     */
     @Synchronized
-    fun grab(): Frame {
+    fun grab(maxY: Int = Int.MAX_VALUE): Frame {
         val p = ShizukuHelper.newProcess("screencap")
         try {
             val ins = p.inputStream
             var n = 0
-            while (true) {
+            var need = Int.MAX_VALUE
+            while (n < need) {
                 if (n == buf.size) buf = buf.copyOf(max(buf.size * 2, 16_000_000))
                 val r = ins.read(buf, n, buf.size - n)
                 if (r < 0) break
                 n += r
+                if (need == Int.MAX_VALUE && n >= 12 && headerSize > 0 && maxY != Int.MAX_VALUE) {
+                    val b = ByteBuffer.wrap(buf, 0, 12).order(ByteOrder.LITTLE_ENDIAN)
+                    need = headerSize + min(b.getInt(4), maxY + 1) * b.getInt(0) * 4
+                }
             }
             if (n < 64) {
                 val err = try { p.errorStream.bufferedReader().readText().take(120) } catch (_: Exception) { "" }
@@ -38,9 +49,15 @@ object ScreenGrabber {
             }
             val bb = ByteBuffer.wrap(buf, 0, 12).order(ByteOrder.LITTLE_ENDIAN)
             val w = bb.getInt(0); val h = bb.getInt(4); val f = bb.getInt(8)
-            val off = n - w * h * 4
-            if (f == 22 || off < 12 || off > 64) throw IllegalStateException("formato de captura no soportado ($f, cabecera $off)")
-            return Frame(w, h, f, buf, off)
+            if (f == 22) throw IllegalStateException("formato de captura no soportado ($f)")
+            val off: Int
+            if (need == Int.MAX_VALUE) {                                   // captura completa: se mide la cabecera
+                off = n - w * h * 4
+                if (off < 12 || off > 64) throw IllegalStateException("cabecera de captura rara ($off)")
+                headerSize = off
+            } else off = headerSize
+            val rows = min(h, (n - off) / (w * 4))
+            return Frame(w, h, f, buf, off, rows)
         } finally { try { p.destroy() } catch (_: Exception) {} }
     }
 
@@ -57,8 +74,10 @@ object ScreenGrabber {
 /**
  * Seguimiento automático de piezas. Cada casilla lleva 25 puntos de muestra invisibles; se compara la pantalla
  * con la última posición confirmada, se ve qué casillas cambiaron y se busca QUÉ jugada legal explica ese cambio.
- * Mientras espera al rival, las flechas de Clawd en el tablero real se ocultan (si no, taparían justo las casillas
- * que hay que vigilar).
+ *
+ * Los juegos con botones animados encima del tablero (monedas, coronas, destellos…) harían que "siempre haya
+ * movimiento": por eso se aprende qué casillas cambian solas y se ignoran (se tratan como dudosas).
+ * Mientras espera al rival, las flechas de Clawd en el tablero real se ocultan.
  */
 class BoardTracker(private val host: Host) {
 
@@ -93,6 +112,8 @@ class BoardTracker(private val host: Host) {
     private var lastWaiting = false
     private var ref: Sig? = null
     private var prev: Sig? = null
+    private val noise = FloatArray(64)            // 0 = casilla quieta, 1 = cambia en cada captura (animación del juego)
+    private var pairs = 0
     private var tol: Set<Int> = emptySet()
     private val pending = ArrayList<String>()
     private var pendingSq: Set<Int> = emptySet()
@@ -101,6 +122,7 @@ class BoardTracker(private val host: Host) {
     fun start() {
         if (enabled) return
         enabled = true; ref = null; prev = null; pending.clear(); pendingSq = emptySet()
+        noise.fill(0f); pairs = 0
         captures = 0; startedAt = SystemClock.elapsedRealtime(); lastWaiting = false
         tol = squares(host.lastMove())
         updatePoll()
@@ -163,7 +185,8 @@ class BoardTracker(private val host: Host) {
             try {
                 val wb = host.whiteBottom(); val blocked = host.blockedRects(); val screen = host.screenSize()
                 val arrows = host.arrowsPx()
-                val sig = ScreenGrabber.use { frame -> signature(frame, rect, wb, blocked, arrows, screen) }
+                val maxY = min(screen.second - 1, rect.bottom.toInt() + 8)          // solo se leen las filas hasta el borde del tablero
+                val sig = ScreenGrabber.use(maxY) { frame -> signature(frame, rect, wb, blocked, arrows, screen) }
                 lastGrabMs = SystemClock.elapsedRealtime() - t0; captures++
                 fails = 0
                 if (my == gen) handler.post { evaluate(sig) }
@@ -175,7 +198,7 @@ class BoardTracker(private val host: Host) {
                 }
             }
             val dt = SystemClock.elapsedRealtime() - t0
-            if (dt < 100) Thread.sleep(100 - dt)
+            if (dt < 60) Thread.sleep(60 - dt)
         }
     }
 
@@ -207,20 +230,25 @@ class BoardTracker(private val host: Host) {
                 // puntos concentrados en el centro de la casilla, donde está la pieza
                 val px = x0 + (0.25f + 0.125f * (k % 5)) * sq
                 val py = y0 + (0.25f + 0.125f * (k / 5)) * sq
-                val masked = blocked.any { px >= it.left - 6 && px <= it.right + 6 && py >= it.top - 6 && py <= it.bottom + 6 } ||
+                var masked = blocked.any { px >= it.left - 6 && px <= it.right + 6 && py >= it.top - 6 && py <= it.bottom + 6 } ||
                     arrows.any { hitArrow(px, py, it) }
                 val ix = (px * sx).toInt().coerceIn(0, fr.w - 1); val iy = (py * sy).toInt().coerceIn(0, fr.h - 1)
-                sig.col[s * 25 + k] = ScreenGrabber.rgb(fr, ix, iy)
+                if (iy >= fr.rows) masked = true                      // fila que no se llegó a leer
+                sig.col[s * 25 + k] = if (masked) 0 else ScreenGrabber.rgb(fr, ix, iy)
                 sig.ok[s * 25 + k] = !masked
             }
         }
         return sig
     }
 
-    /** (casillas cambiadas, casillas dudosas por estar tapadas). */
-    private fun changed(a: Sig, b: Sig): Pair<Set<Int>, Set<Int>> {
+    /**
+     * (casillas cambiadas, casillas dudosas). Las de [skip] (animadas por el juego) y las tapadas cuentan como dudosas.
+     * Con píxeles crudos, una casilla quieta da exactamente los mismos colores, así que basta una diferencia pequeña.
+     */
+    private fun changed(a: Sig, b: Sig, skip: Set<Int>): Pair<Set<Int>, Set<Int>> {
         val ch = HashSet<Int>(); val unk = HashSet<Int>()
         for (s in 0 until 64) {
+            if (s in skip) { unk += s; continue }
             var valid = 0; var diff = 0
             for (k in 0 until 25) {
                 val i = s * 25 + k
@@ -228,9 +256,9 @@ class BoardTracker(private val host: Host) {
                 valid++
                 val x = a.col[i]; val y = b.col[i]
                 val d = max(abs(((x shr 16) and 255) - ((y shr 16) and 255)), max(abs(((x shr 8) and 255) - ((y shr 8) and 255)), abs((x and 255) - (y and 255))))
-                if (d > 28) diff++
+                if (d > 12) diff++
             }
-            if (valid < 8) unk += s else if (diff * 100 >= valid * 16) ch += s
+            if (valid < 8) unk += s else if (diff >= 2 && diff * 100 >= valid * 8) ch += s
         }
         return ch to unk
     }
@@ -240,18 +268,28 @@ class BoardTracker(private val host: Host) {
         if (!enabled) return
         val p = prev; prev = s
         if (p == null) { status("preparando…"); return }
-        if (changed(p, s).first.isNotEmpty()) { status("hay movimiento en el tablero…"); return }   // animación en curso
-        val r = ref
-        if (r == null) { ref = s; status("referencia tomada ✓", true); updatePoll(); return }
 
-        val (d, unk) = changed(r, s)
+        // aprender qué casillas cambian solas (animaciones del juego) para ignorarlas
+        val mv = changed(p, s, emptySet()).first
+        for (q in 0 until 64) noise[q] = noise[q] * 0.8f + (if (q in mv) 0.2f else 0f)
+        pairs++
+        val nz = (0 until 64).filter { noise[it] >= 0.3f }.toSet()
+        if (pairs < 8) { status("aprendiendo qué casillas se mueven solas ($pairs/8)…"); return }
+        val moving = mv - nz
+        if (moving.isNotEmpty()) { status("hay movimiento en el tablero (${moving.size} casillas)…"); return }   // animación de una pieza
+        val ign = if (nz.isEmpty()) "" else " · ${nz.size} casillas animadas ignoradas"
+
+        val r = ref
+        if (r == null) { ref = s; status("referencia tomada ✓$ign", true); updatePoll(); return }
+
+        val (d, unk) = changed(r, s, nz)
         if (d.size > 14) {                                                // otra pantalla / el tablero cambió entero
             ref = s; pending.clear(); pendingSq = emptySet(); tol = emptySet()
             status("la pantalla cambió: referencia nueva", true); updatePoll(); return
         }
         val wild = d + unk
         if (pending.isNotEmpty() && !wild.containsAll(pendingSq)) {
-            status("esperando ver tu jugada…")
+            status("esperando ver tu jugada…$ign")
             if (SystemClock.elapsedRealtime() - pendingSince > 8000) {
                 host.message("No vi tu jugada reflejada en el tablero 😿 Si el juego no la aceptó, corrígela con FF.")
                 resync(host.lastMove())
@@ -263,7 +301,7 @@ class BoardTracker(private val host: Host) {
             if (pending.isNotEmpty()) {
                 ref = s; tol = squares(pending.last()); pending.clear(); pendingSq = emptySet()
                 status("tu jugada confirmada ✓", true); updatePoll()
-            } else status("vigilando · sin cambios")
+            } else status("vigilando · sin cambios$ign")
             return
         }
 

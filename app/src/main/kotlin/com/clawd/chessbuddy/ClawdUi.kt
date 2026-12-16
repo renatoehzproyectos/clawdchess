@@ -175,6 +175,11 @@ class ClawdUi(private val svc: Context) {
         makeDraggable(handle, box, lp, bottomAnchored = false, onTap = null)
         wm.addView(box, lp)
         mini = box; miniLp = lp
+        box.post {                                           // si quedó parcialmente fuera de la pantalla, se mete
+            val maxX = screenW - box.width
+            if (lp.x > maxX) { lp.x = maxOf(0, maxX); try { wm.updateViewLayout(box, lp) } catch (_: Exception) {} }
+            updateBlocked()
+        }
     }
 
     private fun buildPanel() {
@@ -220,29 +225,15 @@ class ClawdUi(private val svc: Context) {
                 } catch (e: Exception) { say("Ups 😿 ${e.message?.take(120)}") }
             }
         }
-        val menuRow1 = LinearLayout(svc).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(chip("Nueva") { newGame() })
-            addView(chip("Calibrar") { startCalibration() })
-            addView(chip("Perfiles") { showProfiles() })
-            addView(chipTurn)
-        }
         chipTrack = chip("") { trackingOn = !trackingOn; if (trackingOn) startTracking() else stopTracking(); refreshChips() }
         chipComment = chip("") { commentOn = !commentOn; refreshChips(); analyze() }
-        val menuRow2 = LinearLayout(svc).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(chipSide)
-            addView(chipMirror)
-            addView(chipTrack)
-        }
-        val menuRow3 = LinearLayout(svc).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(chipComment)
-            addView(chip("Tablero") { mini?.visibility = if (mini?.visibility == View.VISIBLE) View.GONE else View.VISIBLE; handler.post { updateBlocked() } })
-        }
+        fun chipsRow(vararg v: View) = LinearLayout(svc).apply { orientation = LinearLayout.HORIZONTAL; v.forEach { addView(it) } }
         menuRow = LinearLayout(svc).apply {
             orientation = LinearLayout.VERTICAL; visibility = View.GONE
-            addView(menuRow1); addView(menuRow2); addView(menuRow3)
+            addView(chipsRow(chip("Nueva") { newGame() }, chip("Calibrar") { startCalibration() }, chip("Perfiles") { showProfiles() }))
+            addView(chipsRow(chipTurn, chipSide, chipMirror))
+            addView(chipsRow(chipTrack, chipComment,
+                chip("Tablero") { mini?.visibility = if (mini?.visibility == View.VISIBLE) View.GONE else View.VISIBLE; handler.post { updateBlocked() } }))
         }
         refreshChips()
 
@@ -295,8 +286,8 @@ class ClawdUi(private val svc: Context) {
                         val dx = (e.rawX - sx).toInt(); val dy = (e.rawY - sy).toInt()
                         if (abs(dx) > 12 || abs(dy) > 12) moved = true
                         if (moved) {
-                            lp.x = (ox + dx).coerceAtLeast(0)
-                            lp.y = (if (bottomAnchored) oy - dy else oy + dy).coerceAtLeast(0)
+                            lp.x = (ox + dx).coerceIn(0, maxOf(0, screenW - target.width))
+                            lp.y = (if (bottomAnchored) oy - dy else oy + dy).coerceIn(0, maxOf(0, screenH - target.height))
                             try { wm.updateViewLayout(target, lp) } catch (_: Exception) {}
                         }
                     }

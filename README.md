@@ -29,3 +29,6 @@ Android Studio o GitHub Actions (`.github/workflows/build.yml`). Stockfish va pa
 - Franja 👁 sobre el panel: estado en vivo (preparando, referencia tomada, hay movimiento, vigilando, cambio sin explicar: casillas…, detectada e2e4 ✅) más capturas por segundo y milisegundos por captura.
 - «Probar captura de pantalla» (en la app): muestra la captura del tablero con la cuadrícula y los puntos de muestra para comprobar que coincide.
 - Mientras se vigila al rival, las flechas del tablero real se ocultan (se ven en el tablero pequeño); vuelven en tu turno.
+
+## Juegos con botones animados (p. ej. Roblox)
+El rastreo aprende en los primeros segundos qué casillas cambian solas (monedas, coronas, destellos…) y las ignora; la franja 👁 indica cuántas. La captura lee solo las filas hasta el borde del tablero (más rápida). Si el juego ya iba empezado al abrir Clawd, pon la posición con FF o toca «Nueva» en la próxima partida.
