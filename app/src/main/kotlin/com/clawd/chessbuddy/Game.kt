@@ -17,6 +17,8 @@ class Game(private val engine: StockfishEngine) {
     var selected = -1                          // casilla seleccionada: columna + 8 * fila
     var lastMove: String? = null
         private set
+    var fenBeforeLast = START_FEN              // posición justo antes de la última jugada (para comentarla)
+        private set
     var beforeReload: (() -> Unit)? = null     // se avisa antes de consultar a Stockfish (para cortar búsquedas en curso)
     private val lock = Mutex()
 
@@ -54,7 +56,18 @@ class Game(private val engine: StockfishEngine) {
         }
         selected = -1
         if (chosen == null) return@withLock false
+        fenBeforeLast = fen
         moves += chosen
+        reload()
+        true
+    }
+
+    /** Aplica una jugada ya conocida (p. ej. detectada en pantalla). Devuelve true si era legal. */
+    suspend fun applyMove(uci: String): Boolean = lock.withLock {
+        if (uci !in legal) return@withLock false
+        selected = -1
+        fenBeforeLast = fen
+        moves += uci
         reload()
         true
     }

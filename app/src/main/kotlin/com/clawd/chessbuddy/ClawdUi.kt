@@ -65,6 +65,28 @@ class ClawdUi(private val svc: Context) {
     private var job: Job? = null
     private var analysisId = 0
     private var listener: ShellTouchListener? = null
+    private var trackingOn = true
+    private var commentOn = true
+    private var lastCtx: Commentary.Ctx? = null
+    @Volatile private var blocked: List<RectF> = emptyList()
+    private var panelLp: WindowManager.LayoutParams? = null
+    private lateinit var chipTrack: Button
+    private lateinit var chipComment: Button
+    private val tracker = BoardTracker(object : BoardTracker.Host {
+        override fun boardRect() = board
+        override fun whiteBottom() = this@ClawdUi.whiteBottom
+        override fun screenSize() = screenW to screenH
+        override fun blockedRects() = blocked
+        override fun arrowsPx() = arrowPx()
+        override fun canon() = Chess.fromFen(game.placement)
+        override fun legalMoves() = game.legal
+        override fun sideToMove() = game.sideToMove
+        override fun mySide() = if (this@ClawdUi.whiteBottom) 'w' else 'b'
+        override fun mirrorOn() = mirror && listener != null
+        override fun lastMove() = game.lastMove
+        override fun detected(uci: String) { applyDetected(uci) }
+        override fun message(msg: String) { say(msg) }
+    })
 
     private var arrowsView: ArrowsView? = null
     private var mini: LinearLayout? = null
@@ -107,7 +129,7 @@ class ClawdUi(private val svc: Context) {
         arrowsView = av
         buildMini()
         buildPanel()
-        if (board == null) startCalibration() else startListening()
+        if (board == null) startCalibration() else { startListening(); startTracking() }
 
         // calienta el segundo motor para que el primer análisis sea instantáneo
         scope.launch(Dispatchers.IO) { try { engineB.analyze(Game.START_FEN, 30) } catch (_: Exception) {} }
@@ -122,13 +144,14 @@ class ClawdUi(private val svc: Context) {
         if (!shown) return
         cancelSearch()
         stopListening()
+        stopTracking()
         closeProfiles()
         listOf(calib, panel, mini, arrowsView).forEach { v -> v?.let { try { wm.removeView(it) } catch (_: Exception) {} } }
         calib = null; panel = null; mini = null; arrowsView = null
         shown = false
     }
 
-    fun destroy() { hide(); scope.cancel(); engine.close(); engineB.close() }
+    fun destroy() { hide(); tracker.stop(); scope.cancel(); engine.close(); engineB.close() }
 
     // ------------------------------------------------------------------ tablero flotante
     private fun buildMini() {
@@ -156,7 +179,7 @@ class ClawdUi(private val svc: Context) {
         val inner = LinearLayout(svc).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)); addView(bubble); addView(footer)
         }
-        bubbleScroll = MaxHeightScroll(svc, dp(170)).apply {
+        bubbleScroll = MaxHeightScroll(svc, dp(230)).apply {
             background = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(16).toFloat(); setStroke(dp(2), Color.parseColor("#D97757")) }
             addView(inner); visibility = View.GONE
         }
@@ -184,7 +207,7 @@ class ClawdUi(private val svc: Context) {
             scope.launch {
                 try {
                     val err = game.flipTurn()
-                    if (err != null) say(err) else { arrows = emptyList(); render(); analyze() }
+                    if (err != null) say(err) else { lastCtx = null; tracker.resync(game.lastMove); arrows = emptyList(); render(); analyze() }
                 } catch (e: Exception) { say("Ups 😿 ${e.message?.take(120)}") }
             }
         }
@@ -195,13 +218,23 @@ class ClawdUi(private val svc: Context) {
             addView(chip("Perfiles") { showProfiles() })
             addView(chipTurn)
         }
+        chipTrack = chip("") { trackingOn = !trackingOn; if (trackingOn) startTracking() else stopTracking(); refreshChips() }
+        chipComment = chip("") { commentOn = !commentOn; refreshChips(); analyze() }
         val menuRow2 = LinearLayout(svc).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(chipSide)
             addView(chipMirror)
-            addView(chip("Tablero") { mini?.visibility = if (mini?.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
+            addView(chipTrack)
         }
-        menuRow = LinearLayout(svc).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; addView(menuRow1); addView(menuRow2) }
+        val menuRow3 = LinearLayout(svc).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(chipComment)
+            addView(chip("Tablero") { mini?.visibility = if (mini?.visibility == View.VISIBLE) View.GONE else View.VISIBLE; handler.post { updateBlocked() } })
+        }
+        menuRow = LinearLayout(svc).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            addView(menuRow1); addView(menuRow2); addView(menuRow3)
+        }
         refreshChips()
 
         val p = LinearLayout(svc).apply {
@@ -216,13 +249,15 @@ class ClawdUi(private val svc: Context) {
             menuRow.visibility = if (menuRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
         wm.addView(p, lp)
-        panel = p
+        panel = p; panelLp = lp
     }
 
     private fun refreshChips() {
         chipSide.text = if (whiteBottom) "Abajo: blancas" else "Abajo: negras"
         chipMirror.text = if (mirror) "Espejo: sí" else "Espejo: no"
         chipTurn.text = if (game.sideToMove == 'w') "Turno: blancas" else "Turno: negras"
+        chipTrack.text = if (trackingOn) "Rastreo: sí" else "Rastreo: no"
+        chipComment.text = if (commentOn) "Comentario: sí" else "Comentario: no"
     }
 
     private fun pill(label: String, color: String, onClick: () -> Unit) = Button(svc).apply {
@@ -255,7 +290,7 @@ class ClawdUi(private val svc: Context) {
                             try { wm.updateViewLayout(target, lp) } catch (_: Exception) {}
                         }
                     }
-                    MotionEvent.ACTION_UP -> if (!moved) onTap?.invoke()
+                    MotionEvent.ACTION_UP -> { if (!moved) onTap?.invoke(); handler.postDelayed({ updateBlocked() }, 120) }
                 }
                 return true
             }
@@ -268,6 +303,46 @@ class ClawdUi(private val svc: Context) {
         footer.text = foot
         footer.visibility = if (foot.isEmpty()) View.GONE else View.VISIBLE
         bubbleScroll.visibility = View.VISIBLE
+        bubbleScroll.post { updateBlocked() }
+    }
+
+    /** Zonas de pantalla ocupadas por nuestras propias ventanas (el rastreo las ignora). */
+    private fun updateBlocked() {
+        val out = ArrayList<RectF>()
+        for (v in listOf<View?>(mini, panel)) {
+            if (v == null || v.visibility != View.VISIBLE || v.width == 0) continue
+            val loc = IntArray(2); v.getLocationOnScreen(loc)
+            out += RectF(loc[0].toFloat(), loc[1].toFloat(), (loc[0] + v.width).toFloat(), (loc[1] + v.height).toFloat())
+        }
+        blocked = out
+    }
+
+    // ------------------------------------------------------------------ seguimiento automático de piezas
+    private fun startTracking() {
+        if (!trackingOn || board == null || calib != null) return
+        if (!ShizukuHelper.granted()) return
+        updateBlocked()
+        tracker.start()
+    }
+
+    private fun stopTracking() { tracker.stop() }
+
+    private fun makeCtx(): Commentary.Ctx? {
+        val u = game.moves.lastOrNull() ?: return null
+        return Commentary.Ctx(game.fenBeforeLast, u, game.fen, game.legal.isEmpty(), Openings.name(game))
+    }
+
+    /** El seguimiento vio una jugada del rival en pantalla: se aplica a la partida y se analiza. */
+    private fun applyDetected(uci: String) {
+        scope.launch {
+            try {
+                if (game.applyMove(uci)) {
+                    lastCtx = makeCtx()
+                    render()
+                    analyze()
+                }
+            } catch (e: Exception) { say("Stockfish ❌ ${e.message?.take(200)}") }
+        }
     }
 
     // ------------------------------------------------------------------ FF (free fix) y partida nueva
@@ -282,6 +357,7 @@ class ClawdUi(private val svc: Context) {
                 "Usa «Turno» si hace falta. Toca FF otra vez para terminar.")
         } else {
             say("FF terminado ✅")
+            lastCtx = null; tracker.resync(game.lastMove)
             analyze()
         }
         render()
@@ -291,6 +367,7 @@ class ClawdUi(private val svc: Context) {
         scope.launch {
             try {
                 game.reset()
+                lastCtx = null; tracker.resync(null)
                 engine.newGame(); engineB.newGame()
                 synchronized(cache) { cache.clear() }
                 arrows = emptyList(); render()
@@ -338,7 +415,11 @@ class ClawdUi(private val svc: Context) {
                 if (moved) game.tap(a.first, a.second)
                 val mv = game.tap(c.first, c.second)
                 render()
-                if (mv) analyze()
+                if (mv) {
+                    lastCtx = makeCtx()
+                    tracker.addPending(game.moves.last(), Chess.fromFen(game.fenBeforeLast.substringBefore(" ")))
+                    analyze()
+                }
             } catch (e: Exception) { say("Stockfish ❌ ${e.message?.take(200)}") }
         }
     }
@@ -360,7 +441,7 @@ class ClawdUi(private val svc: Context) {
                 } else {
                     val mv = game.tap(file, rank)
                     render()
-                    if (mv) analyze()
+                    if (mv) { lastCtx = makeCtx(); tracker.resync(game.lastMove); analyze() }
                 }
             } catch (e: Exception) { say("Stockfish ❌ ${e.message?.take(200)}") }
         }
@@ -396,6 +477,7 @@ class ClawdUi(private val svc: Context) {
         }
         arrowsView?.let { a -> a.set(arrowPx()); a.setSelected(if (sel >= 0) squareRect(sel) else null) }
         if (::chipTurn.isInitialized) refreshChips()
+        tracker.updatePoll()
     }
 
     // ------------------------------------------------------------------ análisis con Stockfish (rápido, mismo resultado)
@@ -419,7 +501,9 @@ class ClawdUi(private val svc: Context) {
                 if (legal.isEmpty()) {
                     val inCheck = Chess.kingAttacked(canon, white = stm == 'w')
                     arrows = emptyList(); render()
-                    say(if (inCheck) "¡Jaque mate! Ganan las ${if (stm == 'w') "negras" else "blancas"} 🏁" else "Tablas por ahogado 🤝")
+                    val end = if (inCheck) "¡Jaque mate! Ganan las ${if (stm == 'w') "negras" else "blancas"} 🏁" else "Tablas por ahogado 🤝"
+                    val extra = if (commentOn && lastCtx != null) "\n\n" + Commentary.build(lastCtx, null, null, fen, if (whiteBottom) 'w' else 'b').substringBefore("\n\n💡") else ""
+                    say(end + extra)
                     return@launch
                 }
                 val notes = HashMap<Char, String>()
@@ -430,6 +514,7 @@ class ClawdUi(private val svc: Context) {
 
                 val picks = HashMap<Char, Pick>()
                 val done = HashSet<Char>()
+                var commentText = ""
                 fun pickOf(side: Char, an: StockfishEngine.Analysis) = Pick(side, an, canon[an.best[1] - '1'][an.best[0] - 'a'])
 
                 fun line(side: Char): String {
@@ -456,7 +541,7 @@ class ClawdUi(private val svc: Context) {
                     val secs = (SystemClock.elapsedRealtime() - t0) / 1000.0
                     val foot = if (isFinal) "⚙ ${engine.engineName} · prof. $depth · $nodesTxt nodos · ${String.format(Locale.US, "%.2f", secs)}s"
                     else "⚙ ${engine.engineName} · afinando… prof. $depth"
-                    say(line('w') + "\n" + line('b'), foot)
+                    say(line('w') + "\n" + line('b') + (if (commentText.isNotEmpty()) "\n\n$commentText" else ""), foot)
                 }
 
                 // los dos bandos se analizan A LA VEZ (cada uno con su motor) y se muestra la jugada provisional al instante
@@ -486,6 +571,21 @@ class ClawdUi(private val svc: Context) {
                     synchronized(cache) { cache[fens[side]!!] = an }
                 }
                 publish(true)
+
+                // comentario profesional: qué significó la última jugada y por qué se recomienda la siguiente
+                if (commentOn && picks[stm] != null) {
+                    val ctx = lastCtx
+                    var an0: StockfishEngine.Analysis? = null
+                    if (ctx != null) {
+                        an0 = synchronized(cache) { cache[ctx.fenBefore] }
+                        if (an0 == null) {
+                            an0 = engineB.analyze(ctx.fenBefore, 250)
+                            if (an0 != null) synchronized(cache) { cache[ctx.fenBefore] = an0 }
+                        }
+                    }
+                    commentText = Commentary.build(ctx, an0, picks[stm]?.an, fen, if (whiteBottom) 'w' else 'b')
+                    if (token == analysisId) publish(true)
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -503,7 +603,7 @@ class ClawdUi(private val svc: Context) {
     private fun loadProfile(p: Profile) {
         board = RectF(p.rect); whiteBottom = p.whiteBottom
         Prefs.saveBoard(svc, p.rect, p.whiteBottom)
-        startListening(); render()
+        startListening(); startTracking(); lastCtx = null; tracker.resync(game.lastMove); render()
         say("Calibración «${p.name}» cargada ✅")
     }
 
@@ -540,6 +640,7 @@ class ClawdUi(private val svc: Context) {
         calib?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         closeProfiles()
         stopListening()
+        stopTracking()
         val pts = ArrayList<PointF>()
         board?.let { b ->                                    // si ya hay una calibración, se parte de ella para ajustarla
             pts += PointF(b.left, b.top); pts += PointF(b.right, b.top)
@@ -615,6 +716,7 @@ class ClawdUi(private val svc: Context) {
             try { wm.removeView(root) } catch (_: Exception) {}
             calib = null
             if (mirror) startListening()
+            startTracking(); lastCtx = null; tracker.resync(game.lastMove)
             render()
             say("¡Listo! Calibración guardada como «$name» ✅ Haz tu jugada en el juego.")
         }

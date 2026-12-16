@@ -63,7 +63,9 @@ class MainActivity : ComponentActivity() {
                 "• Con Shizuku en marcha, toca el paso 1: pide el permiso y concede solo la superposición y las notificaciones.\n" +
                 "• Toca «Iniciar Clawd», abre tu partida y toca las 4 esquinas del tablero cuando te lo pida (una sola vez).\n" +
                 "• Juega normal: Clawd lee tus toques del táctil y los copia en el tablero pequeño.\n" +
-                "• Cuando el rival mueva, tócalo en el tablero pequeño (pieza y destino).\n" +
+                "• El rival: Clawd lo ve solo en pantalla (Rastreo). Si falla, tócalo en el tablero pequeño.\n" +
+                "• Para que el rastreo parta bien, toca «Nueva» al empezar la partida con las piezas en su sitio.\n" +
+                "• Clawd comenta cada jugada: qué significó, si fue buena y por qué te recomienda la siguiente.\n" +
                 "• Clawd te dice la mejor jugada para blancas y negras, con flechas. Toca a Clawd para ver su menú.\n" +
                 "• FF (free fix): mueve cualquier pieza a cualquier casilla del tablero pequeño para corregir un error.\n" +
                 "Todo funciona sin internet."

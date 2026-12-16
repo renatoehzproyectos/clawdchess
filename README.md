@@ -20,3 +20,7 @@ Android Studio o GitHub Actions (`.github/workflows/build.yml`). Stockfish va pa
 - **FF (free fix):** mueve cualquier pieza a cualquier casilla del tablero pequeño (también capturando) para corregir errores. Chip «Turno» para cambiar a quién le toca.
 - **Calibraciones guardadas:** cada calibración se guarda sola (chip «Perfiles» y botón «Mis calibraciones» para cargar, renombrar o borrar). Los 4 puntos se pueden deslizar para ajustarlos.
 - **Análisis más rápido, mismo resultado:** los dos bandos se calculan a la vez con dos motores, la jugada provisional aparece al instante y se afina, se conserva la memoria del motor entre jugadas, las búsquedas en curso se cortan al instante al mover y las jugadas forzadas no se buscan.
+
+## Comentarios y seguimiento automático
+- **Comentarios:** tras cada jugada Clawd explica qué significó (jaques, capturas, horquillas, clavadas, desarrollo, enroque…), si fue buena según Stockfish (pérdida en peones), qué era mejor y por qué recomienda la siguiente, con la línea principal en notación algebraica y el nombre de la apertura. Todo se calcula en el teléfono con datos reales de la posición.
+- **Rastreo del rival:** con Shizuku se captura la pantalla (`screencap`), cada casilla tiene 25 puntos de muestra invisibles, y se busca qué jugada legal explica exactamente las casillas que cambiaron. Ignora las flechas y las ventanas de Clawd. Se activa/desactiva con el chip «Rastreo».

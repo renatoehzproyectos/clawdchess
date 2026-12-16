@@ -134,4 +134,18 @@ object Chess {
         }
         return out
     }
+
+    /** Copia de la posición tras jugar [uci] (enroque, captura al paso y coronación incluidos). */
+    fun applyMove(c: Array<CharArray>, uci: String): Array<CharArray> {
+        val n = Array(8) { c[it].clone() }
+        val ff = uci[0] - 'a'; val fr = uci[1] - '1'; val tf = uci[2] - 'a'; val tr = uci[3] - '1'
+        var p = n[fr][ff]
+        if (p.uppercaseChar() == 'P' && ff != tf && n[tr][tf] == '.') n[fr][tf] = '.'
+        if (p.uppercaseChar() == 'K' && kotlin.math.abs(tf - ff) == 2) {
+            if (tf > ff) { n[fr][5] = n[fr][7]; n[fr][7] = '.' } else { n[fr][3] = n[fr][0]; n[fr][0] = '.' }
+        }
+        if (uci.length > 4) p = if (p.isUpperCase()) uci[4].uppercaseChar() else uci[4].lowercaseChar()
+        n[tr][tf] = p; n[fr][ff] = '.'
+        return n
+    }
 }
