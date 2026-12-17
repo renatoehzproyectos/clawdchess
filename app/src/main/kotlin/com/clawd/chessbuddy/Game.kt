@@ -72,6 +72,23 @@ class Game(private val engine: StockfishEngine) {
         true
     }
 
+    /** Aplica varias jugadas seguidas (reconstrucción). Si alguna no es legal, no se aplica ninguna. */
+    suspend fun applySequence(seq: List<String>): Boolean = lock.withLock {
+        val start = moves.size
+        selected = -1
+        for (u in seq) {
+            if (u !in legal) {
+                while (moves.size > start) moves.removeAt(moves.lastIndex)
+                reload()
+                return@withLock false
+            }
+            fenBeforeLast = fen
+            moves += u
+            reload()
+        }
+        true
+    }
+
     // ---------------- FF (free fix): mover cualquier pieza a cualquier casilla ----------------
     /** Devuelve un mensaje de error, o null si todo salió bien. */
     suspend fun freeTap(file: Int, rank: Int): String? = lock.withLock {

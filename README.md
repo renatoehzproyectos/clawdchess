@@ -38,3 +38,9 @@ El rastreo aprende en los primeros segundos qué casillas cambian solas (monedas
 - **Toques inyectados por software** (accesibilidad, `input tap`, cursores/mousepads): no pasan por /dev/input, pero se ven en la pantalla. El rastreo ahora vigila también en tu turno (cada ~0,35 s; más rápido mientras espera una jugada) y registra cualquier jugada que vea hacerse.
 - Para no confundir **seleccionar** una pieza con **moverla**, una jugada solo se acepta si su casilla de origen queda vacía y se confirma en dos capturas seguidas.
 - Consumo: el vigilado continuo gasta algo más de batería; el chip «Rastreo: no» lo apaga.
+
+## Qué vigila cada cosa (v12)
+- **Tus jugadas:** el modo reflejo (Espejo: sí). El rastreo ya no intenta detectarlas; solo en tu turno hace un latido lento (cada ~1,5 s) para comprobar que la pantalla y la partida coinciden.
+- **Jugadas del rival:** el rastreo, mientras espera su jugada (captura rápida).
+- **Si se pierde alguna jugada** (o varias): se reconstruye. Se lee qué casillas están ocupadas en pantalla (con plantillas de color por tipo de pieza aprendidas al empezar) y se busca la secuencia más corta (hasta 4 jugadas) que lo explica; Stockfish valida cada jugada. Las casillas con botones fijos del juego encima se descartan. La franja 👁 avisa: «reconstruí 2 jugada(s): …».
+- Si el espejo está apagado, el rastreo vigila las dos partes como antes.

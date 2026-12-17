@@ -73,12 +73,16 @@ object ScreenGrabber {
 }
 
 /**
- * Seguimiento automático de piezas. Cada casilla lleva 25 puntos de muestra invisibles; se compara la pantalla
+ * Seguimiento automático de piezas. Cada casilla lleva 49 puntos de muestra invisibles; se compara la pantalla
  * con la última posición confirmada, se ve qué casillas cambiaron y se busca QUÉ jugada legal explica ese cambio.
  *
  * Los juegos con botones animados encima del tablero (monedas, coronas, destellos…) harían que "siempre haya
  * movimiento": por eso se aprende qué casillas cambian solas y se ignoran (se tratan como dudosas).
  * Mientras espera al rival, las flechas de Clawd en el tablero real se ocultan.
+ *
+ * Con el modo reflejo activo, TUS jugadas las lee el reflejo (toques); aquí solo se vigila al rival. En tu turno
+ * solo hay un latido lento que comprueba que la pantalla y la partida coincidan; si no coinciden (se perdió alguna
+ * jugada), se reconstruye qué pasó mirando qué casillas están ocupadas y buscando la secuencia de jugadas legales que lo explica.
  */
 class BoardTracker(private val host: Host) {
 
@@ -101,6 +105,8 @@ class BoardTracker(private val host: Host) {
         fun mirrorOn(): Boolean
         fun lastMove(): String?
         fun detected(uci: String)
+        fun detectedSequence(moves: List<String>)   // jugadas reconstruidas (se perdió alguna)
+        fun fen(): String
         fun message(msg: String)
         fun status(text: String)               // estado del rastreo, para mostrarlo en pantalla
         fun pollChanged()                      // cambió «esperando al rival»: mostrar/ocultar flechas
@@ -109,6 +115,7 @@ class BoardTracker(private val host: Host) {
     private class Sig {
         val col = IntArray(64 * N); val ok = BooleanArray(64 * N)
         val std = FloatArray(64); val stdOk = BooleanArray(64)      // cuánta textura hay en la casilla (vacía = plana)
+        val cnt = IntArray(64); val nd = IntArray(64); val feat = BooleanArray(64)   // ocupación absoluta y puntos oscuros (color de pieza)
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -130,11 +137,19 @@ class BoardTracker(private val host: Host) {
     private var pendingSince = 0L
     private var cand: String? = null
     private var candN = 0
+    private var unexplained = 0
+    private var deepBusy = false
+    private var idleSig = ""
+    private var idleHits = 0
+    private var idleBackoff = 0L
+    private var certainPending = false
+    private var ovl: Set<Int> = emptySet()                      // casillas con algo fijo encima (botones del juego)
+    private val tmpl = Array(6) { FloatArray(2) { -1f } }       // puntos oscuros típicos de cada pieza [tipo][blanca/negra]
 
     fun start() {
         if (enabled) return
         enabled = true; ref = null; prev = null; pending.clear(); pendingSq = emptySet()
-        noise.fill(0f); pairs = 0
+        noise.fill(0f); pairs = 0; unexplained = 0; deepBusy = false; idleSig = ""; idleHits = 0; certainPending = false
         captures = 0; startedAt = SystemClock.elapsedRealtime(); lastWaiting = false
         tol = squares(host.lastMove())
         updatePoll()
@@ -145,8 +160,9 @@ class BoardTracker(private val host: Host) {
     fun stop() { enabled = false; gen++; if (lastWaiting) { lastWaiting = false; handler.post { host.pollChanged() } } }
 
     /** La posición cambió por otro camino (partida nueva, FF, perfil…): la próxima pantalla estable es la nueva referencia. */
-    fun resync(lastUci: String?) {
-        ref = null; prev = null; pending.clear(); pendingSq = emptySet(); tol = squares(lastUci); updatePoll()
+    fun resync(lastUci: String?, certain: Boolean = true) {
+        ref = null; prev = null; pending.clear(); pendingSq = emptySet(); tol = squares(lastUci)
+        unexplained = 0; certainPending = certain; updatePoll()
     }
 
     /** Jugada hecha por el usuario en el tablero real (leída del táctil): se espera verla reflejada en pantalla. */
@@ -227,8 +243,8 @@ class BoardTracker(private val host: Host) {
                     return
                 }
             }
-            // esperando una jugada: lo más rápido posible; en tu turno se vigila más despacio (atrapa toques inyectados por otras apps)
-            val minGap = if (waitingFlag) 60L else 350L
+            // esperando al rival: lo más rápido posible; en tu turno (con reflejo) solo un latido lento de comprobación
+            val minGap = if (waitingFlag) 60L else if (host.mirrorOn()) 1500L else 350L
             val dt = SystemClock.elapsedRealtime() - t0
             if (dt < minGap) Thread.sleep(minGap - dt)
         }
@@ -278,8 +294,106 @@ class BoardTracker(private val host: Host) {
                 val m = sum / cnt
                 sig.std[s] = sqrt(max(0.0, sum2 / cnt - m * m)).toFloat(); sig.stdOk[s] = true
             }
+            features(sig, s)
         }
         return sig
+    }
+
+    /** Ocupación absoluta de la casilla: puntos que difieren del fondo (bordes) y puntos oscuros (color de la pieza). */
+    private fun features(sig: Sig, s: Int) {
+        val base = s * N
+        fun at(i: Int, j: Int) = base + j * G + i
+        val border = intArrayOf(at(0, 0), at(G - 1, 0), at(0, G - 1), at(G - 1, G - 1), at(3, 0), at(0, 3), at(G - 1, 3), at(3, G - 1))
+        if (border.any { !sig.ok[it] }) return
+        fun med(sh: Int): Int { val v = border.map { (sig.col[it] shr sh) and 255 }.sorted(); return (v[3] + v[4]) / 2 }
+        val br = med(16); val bg = med(8); val bb = med(0)
+        var okIn = 0; var diff = 0; var dark = 0
+        for (j in 1..G - 2) for (i in 1..G - 2) {
+            val k = at(i, j)
+            if (!sig.ok[k]) continue
+            okIn++
+            val c = sig.col[k]; val r = (c shr 16) and 255; val g = (c shr 8) and 255; val b = c and 255
+            if (max(abs(r - br), max(abs(g - bg), abs(b - bb))) > 28) diff++
+            if (r * 0.30 + g * 0.59 + b * 0.11 < 100) dark++
+        }
+        if (okIn < 18) return
+        sig.cnt[s] = diff * 25 / okIn; sig.nd[s] = dark * 25 / okIn; sig.feat[s] = true
+    }
+
+    private fun typeIdx(ch: Char) = "PNBRQK".indexOf(ch.uppercaseChar())
+
+    /** Aprende cuántos puntos oscuros da cada pieza en este juego (peón, torre… blancas y negras) con la posición ya sabida. */
+    private fun calibrate(sig: Sig, canon: Array<CharArray>) {
+        val acc = Array(6) { Array(2) { ArrayList<Int>() } }
+        for (r in 0..7) for (f in 0..7) {
+            val ch = canon[r][f]; if (ch == '.') continue
+            val q = r * 8 + f
+            if (!sig.feat[q] || sig.cnt[q] < 5) continue
+            acc[typeIdx(ch)][if (ch.isUpperCase()) 0 else 1] += sig.nd[q]
+        }
+        for (t in 0..5) for (c in 0..1) if (acc[t][c].isNotEmpty()) tmpl[t][c] = acc[t][c].average().toFloat()
+    }
+
+    private fun colorMis(sig: Sig, t: Array<FloatArray>, q: Int, ch: Char): Int {
+        if (!sig.feat[q]) return 0
+        val ti = typeIdx(ch); val c = if (ch.isUpperCase()) 0 else 1
+        val mine = t[ti][c]; val other = t[ti][1 - c]; val v = sig.nd[q].toFloat()
+        return if (mine >= 0f && other >= 0f) (if (abs(v - mine) <= abs(v - other)) 0 else 1)
+        else if (c == 0) (if (v >= 12f) 1 else 0) else (if (v <= 9f) 1 else 0)     // sin plantillas: valores típicos
+    }
+
+    private fun occArray(sig: Sig, nz: Set<Int>) = IntArray(64) { q ->
+        if (q in ovl || q in nz || !sig.feat[q]) -1 else if (sig.cnt[q] >= 5) 1 else 0
+    }
+
+    private fun mismatches(canon: Array<CharArray>, occ: IntArray): List<Int> =
+        (0 until 64).filter { q -> occ[q] >= 0 && (occ[q] == 1) != (canon[q / 8][q % 8] != '.') }
+
+    /** Tras fijar una referencia: se aprenden las plantillas y qué casillas tienen botones fijos encima. */
+    private fun afterRef(s: Sig, nz: Set<Int>) {
+        val canon = host.canon()
+        if (certainPending) {
+            calibrate(s, canon)
+            val o = IntArray(64) { q -> if (!s.feat[q] || q in nz) -1 else if (s.cnt[q] >= 5) 1 else 0 }
+            ovl = (0 until 64).filter { q -> o[q] >= 0 && (o[q] == 1) != (canon[q / 8][q % 8] != '.') }.toSet()
+            certainPending = false
+        } else if (mismatches(canon, occArray(s, nz)).isEmpty()) calibrate(s, canon)
+    }
+
+    /** Reconstruye qué jugadas pasaron (en otro hilo) y, si cuadra, las aplica. */
+    private fun deep(s: Sig, nz: Set<Int>, quiet: Boolean) {
+        if (deepBusy) return
+        deepBusy = true
+        val fen = host.fen()
+        val occ = occArray(s, nz)
+        val tm = Array(6) { tmpl[it].clone() }
+        val my = gen
+        Thread {
+            val res = try { Recon.solve(fen, occ, { q, ch -> colorMis(s, tm, q, ch) }, 4) } catch (e: Exception) { null }
+            handler.post {
+                deepBusy = false
+                if (!enabled || my != gen) return@post
+                if (res != null && host.fen() == fen) {
+                    ref = s; tol = squares(res.last()); pending.clear(); pendingSq = emptySet(); unexplained = 0; idleHits = 0
+                    status("reconstruí ${res.size} jugada(s): ${res.joinToString(" ")} ✅", true)
+                    host.detectedSequence(res)
+                    updatePoll()
+                } else if (!quiet) status("no logré explicar el cambio (¿animación o pieza tapada?)", true)
+            }
+        }.also { it.isDaemon = true; it.name = "clawd-recon" }.start()
+    }
+
+    private fun idleCheck(s: Sig, nz: Set<Int>, ign: String) {
+        val canon = host.canon()
+        val bad = mismatches(canon, occArray(s, nz))
+        if (bad.size < 2) { idleHits = 0; idleSig = ""; status("tu turno · el reflejo sigue tus jugadas ✓$ign"); return }
+        val key = bad.sorted().joinToString(",")
+        if (key == idleSig) idleHits++ else { idleSig = key; idleHits = 1 }
+        status("tu turno · la pantalla no coincide (${bad.size} casillas)…")
+        if (idleHits >= 2 && SystemClock.elapsedRealtime() > idleBackoff) {
+            idleBackoff = SystemClock.elapsedRealtime() + 8000
+            deep(s, nz, true)
+        }
     }
 
     /**
@@ -310,10 +424,10 @@ class BoardTracker(private val host: Host) {
         val p = prev; prev = s
         if (p == null) { status("preparando…"); return }
 
+        val idle = ref != null && pending.isEmpty() && host.sideToMove() == host.mySide() && host.mirrorOn()
         // aprender qué casillas cambian solas (animaciones del juego) para ignorarlas
         val mv = changed(p, s, emptySet()).first
-        for (q in 0 until 64) noise[q] = noise[q] * 0.8f + (if (q in mv) 0.2f else 0f)
-        pairs++
+        if (!idle) { for (q in 0 until 64) noise[q] = noise[q] * 0.8f + (if (q in mv) 0.2f else 0f); pairs++ }
         val nz = (0 until 64).filter { noise[it] >= 0.3f }.toSet()
         if (pairs < 8) { status("aprendiendo qué casillas se mueven solas ($pairs/8)…"); return }
         val moving = mv - nz
@@ -321,11 +435,13 @@ class BoardTracker(private val host: Host) {
         val ign = if (nz.isEmpty()) "" else " · ${nz.size} casillas animadas ignoradas"
 
         val r = ref
-        if (r == null) { ref = s; status("referencia tomada ✓$ign", true); updatePoll(); return }
+        if (r == null) { ref = s; afterRef(s, nz); status("referencia tomada ✓$ign", true); updatePoll(); return }
+        if (idle) { idleCheck(s, nz, ign); return }                       // tu turno: lo vigila el reflejo
 
         val (d, unk) = changed(r, s, nz)
         if (d.size > 14) {                                                // otra pantalla / el tablero cambió entero
-            ref = s; pending.clear(); pendingSq = emptySet(); tol = emptySet()
+            ref = s; pending.clear(); pendingSq = emptySet(); tol = emptySet(); unexplained = 0
+            afterRef(s, nz)
             status("la pantalla cambió: referencia nueva", true); updatePoll(); return
         }
         val wild = d + unk
@@ -339,9 +455,10 @@ class BoardTracker(private val host: Host) {
         }
         val rem = d - pendingSq - tol
         if (rem.isEmpty()) {
-            cand = null; candN = 0
+            cand = null; candN = 0; unexplained = 0
             if (pending.isNotEmpty()) {
                 ref = s; tol = squares(pending.last()); pending.clear(); pendingSq = emptySet()
+                afterRef(s, nz)
                 status("tu jugada confirmada ✓", true); updatePoll()
             } else status("vigilando · sin cambios$ign")
             return
@@ -364,14 +481,17 @@ class BoardTracker(private val host: Host) {
         if (best != null) {
             if (best == cand) candN++ else { cand = best; candN = 1 }
             if (candN < 2) { status("posible jugada $best…"); return }          // se confirma en dos capturas seguidas
-            cand = null; candN = 0
+            cand = null; candN = 0; unexplained = 0
             ref = s; tol = affected(best, canon); pending.clear(); pendingSq = emptySet()
+            afterRef(s, nz)
             status("detectada $best ✅", true)
             host.detected(best)
             updatePoll()
         } else {
             cand = null; candN = 0
+            unexplained++
             status("cambio sin explicar: ${rem.sorted().joinToString(" ") { sqName(it) }}")
+            if (unexplained >= 3) { unexplained = 0; deep(s, nz, false) }      // se perdió alguna jugada: reconstruirla
         }
     }
 }

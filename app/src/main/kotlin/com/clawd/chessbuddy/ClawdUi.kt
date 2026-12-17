@@ -87,6 +87,8 @@ class ClawdUi(private val svc: Context) {
         override fun mirrorOn() = mirror && listener != null
         override fun lastMove() = game.lastMove
         override fun detected(uci: String) { applyDetected(uci) }
+        override fun detectedSequence(moves: List<String>) { applyDetectedSeq(moves) }
+        override fun fen() = game.fen
         override fun message(msg: String) { say(msg) }
         override fun status(text: String) { setTrackStatus(text) }
         override fun pollChanged() { updateArrowsVisibility() }
@@ -365,6 +367,23 @@ class ClawdUi(private val svc: Context) {
                     lastCtx = makeCtx()
                     render()
                     analyze()
+                }
+            } catch (e: Exception) { say("Stockfish ❌ ${e.message?.take(200)}") }
+        }
+    }
+
+    /** El rastreo reconstruyó varias jugadas (se perdió alguna): se aplican todas y se analiza. */
+    private fun applyDetectedSeq(seq: List<String>) {
+        scope.launch {
+            try {
+                if (game.applySequence(seq)) {
+                    lastCtx = makeCtx()
+                    render()
+                    say("Me perdí ${seq.size} jugada(s) y las reconstruí viendo el tablero: ${seq.joinToString(" ")} ✅")
+                    analyze()
+                } else {
+                    say("No pude validar la reconstrucción (${seq.joinToString(" ")}) 😿 Corrige con FF y sigo.")
+                    tracker.resync(game.lastMove, false)
                 }
             } catch (e: Exception) { say("Stockfish ❌ ${e.message?.take(200)}") }
         }

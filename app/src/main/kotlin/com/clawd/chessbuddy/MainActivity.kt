@@ -68,7 +68,8 @@ class MainActivity : ComponentActivity() {
             text = "Cómo se usa\n" +
                 "• Con Shizuku en marcha, toca el paso 1: pide el permiso y concede solo la superposición y las notificaciones.\n" +
                 "• Toca «Iniciar Clawd», abre tu partida y toca las 4 esquinas del tablero cuando te lo pida (una sola vez).\n" +
-                "• Juega normal: Clawd lee los toques de todos los dispositivos táctiles (también los virtuales de otras apps) y, además, vigila la pantalla: si tu jugada la hace un cursor o mousepad que inyecta toques, la ve moverse y la registra igual.\n" +
+                "• Tus jugadas: las lee el modo reflejo (toques de todos los dispositivos táctiles, también virtuales).\n" +
+                "• Las del rival: las ve el rastreo en pantalla. Si alguna vez se pierde una jugada, Clawd mira qué casillas están ocupadas y reconstruye lo que pasó.\n" +
                 "• El rival: Clawd lo ve solo en pantalla (Rastreo). Si falla, tócalo en el tablero pequeño.\n" +
                 "• Para que el rastreo parta bien, toca «Nueva» al empezar la partida con las piezas en su sitio.\n" +
                 "• Si el rastreo no ve nada: «Probar captura de pantalla» muestra lo que ve Clawd; y la franja oscura 👁 sobre el panel dice qué está pasando.\n" +
